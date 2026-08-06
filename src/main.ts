@@ -112,6 +112,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <canvas id="wave" width="900" height="120"></canvas>
     </div>
     <div class="identity"><span>JARVIS CORE</span><b id="identity-state">SYSTEM BOOT</b></div>
+    <div class="lyrics" id="lyrics" aria-live="polite"></div>
   </section>
   <aside class="workers">
     <article class="worker active" data-role="orchestrator"><span>›_</span><div><b>Codex</b><small>Connecting</small></div><i></i></article>
@@ -145,6 +146,7 @@ const characterRig = $<HTMLElement>(".character-rig");
 const hoverControls = $<HTMLElement>(".controls");
 const settingsButton = $<HTMLButtonElement>("#settings");
 const windowControls = $<HTMLElement>(".window-controls");
+const lyricsElement = $<HTMLElement>("#lyrics");
 let controlsHideTimer: number | undefined;
 let characterActionTimer: number | undefined;
 let quitArmed = false;
@@ -162,6 +164,54 @@ function scheduleControlsHide() {
     if (quitArmed) return;
     shell.classList.remove("controls-visible");
   }, 1500);
+}
+
+// Karaoke-style chat history under the character: the newest line is bright
+// and full-size; each newer line ages the previous ones until they fade out.
+type LyricRole = "user" | "jarvis" | "system";
+const LYRIC_MAX_AGE = 4;
+let liveLyric: HTMLElement | null = null;
+
+function ageLyrics() {
+  for (const line of Array.from(lyricsElement.children) as HTMLElement[]) {
+    const age = Number(line.dataset.age ?? "0") + 1;
+    line.dataset.age = String(age);
+    if (age > LYRIC_MAX_AGE) line.remove();
+  }
+}
+
+function pushLyric(role: LyricRole, text: string, live = false) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  ageLyrics();
+  const line = document.createElement("p");
+  line.className = "lyric-line";
+  line.dataset.role = role;
+  line.dataset.age = "0";
+  line.textContent = trimmed;
+  if (live) line.classList.add("live");
+  lyricsElement.append(line);
+  liveLyric = live ? line : null;
+}
+
+function updateLiveLyric(role: LyricRole, text: string) {
+  if (liveLyric?.dataset.role === role) liveLyric.textContent = text.trim();
+  else pushLyric(role, text, true);
+}
+
+function finalizeLiveLyric(role: LyricRole, text: string) {
+  if (liveLyric?.dataset.role === role) {
+    if (text.trim()) liveLyric.textContent = text.trim();
+    liveLyric.classList.remove("live");
+    liveLyric = null;
+  } else {
+    pushLyric(role, text);
+  }
+}
+
+function dropLiveCaret() {
+  liveLyric?.classList.remove("live");
+  liveLyric = null;
 }
 
 type CharacterAction = "acknowledge" | "approval" | "complete" | "error";
@@ -617,6 +667,8 @@ function failAgentTurn(detail: string) {
   banner.hidden = false;
   $("#degraded-copy").textContent = detail;
   response.textContent = detail;
+  dropLiveCaret();
+  pushLyric("system", detail);
   setWorker("orchestrator", "Error", false);
   for (const role of ["developer", "researcher", "reviewer"]) {
     setWorker(role, "Standby", false);
@@ -654,25 +706,30 @@ async function handle(message: Message) {
     triggerCharacterAction("acknowledge");
     setWorker("orchestrator", "Official Voice online");
     response.textContent = "Codex 官方 Voice 已上线。你现在可以直接和 Jarvis 对话。";
+    pushLyric("system", "Codex Voice 已上线，直接对话");
   } else if (method === "thread/realtime/transcript/delta") {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     if (params?.role === "assistant") {
       assistantTranscriptBuffer += delta;
       response.textContent = assistantTranscriptBuffer;
+      updateLiveLyric("jarvis", assistantTranscriptBuffer);
       if (!state.agentWorking) setMode("speaking");
     } else {
       userTranscriptBuffer += delta;
       transcript.textContent = userTranscriptBuffer;
+      updateLiveLyric("user", userTranscriptBuffer);
       if (!state.agentWorking) setMode("listening");
     }
   } else if (method === "thread/realtime/transcript/done") {
     const text = typeof params?.text === "string" ? params.text.trim() : "";
     if (params?.role === "assistant") {
       if (text) response.textContent = text;
+      finalizeLiveLyric("jarvis", text || assistantTranscriptBuffer);
       assistantTranscriptBuffer = "";
       if (!state.agentWorking) setMode("listening");
     } else {
       if (text) transcript.textContent = text;
+      finalizeLiveLyric("user", text || userTranscriptBuffer);
       userTranscriptBuffer = "";
       if (text) triggerCharacterAction("acknowledge");
     }
@@ -706,6 +763,8 @@ async function handle(message: Message) {
     if (!state.manualStop) {
       setMode("ready");
       response.textContent = "Codex Voice 已结束。再次说“嗨 Jarvis”即可唤醒。";
+      dropLiveCaret();
+      pushLyric("system", "Voice 已结束，说“嗨 Jarvis”再次唤醒");
       await armWakeListener();
     }
   } else if (method === "turn/started") {
@@ -717,12 +776,14 @@ async function handle(message: Message) {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     agentMessageBuffer += delta;
     if (agentMessageBuffer) response.textContent = agentMessageBuffer;
+    if (agentMessageBuffer) updateLiveLyric("jarvis", agentMessageBuffer);
   } else if (method === "turn/completed") {
     if (params?.turn?.status === "failed") {
       failAgentTurn(params.turn.error?.message ?? "Codex task failed");
       return;
     }
     state.agentWorking = false;
+    dropLiveCaret();
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
     setWorker("orchestrator", state.manualStop ? "Interrupted" : "Ready", !state.manualStop);
@@ -737,6 +798,7 @@ async function handle(message: Message) {
     if (params?.item?.type === "agentMessage") {
       const text = typeof params.item.text === "string" ? params.item.text : agentMessageBuffer;
       if (text) response.textContent = text;
+      finalizeLiveLyric("jarvis", text);
     }
   }
 }
@@ -934,6 +996,8 @@ $("#command-form").addEventListener("submit", async (event) => {
   if (!text) return;
   state.manualStop = false;
   transcript.textContent = text;
+  dropLiveCaret();
+  pushLyric("user", text);
   input.value = "";
   if (!currentWindow) {
     response.textContent = "视觉预览：文字任务已切换为 Codex 工作态。";
@@ -1060,8 +1124,11 @@ $("#new-thread").addEventListener("click", async () => {
     userTranscriptBuffer = "";
     assistantTranscriptBuffer = "";
     agentMessageBuffer = "";
+    liveLyric = null;
+    lyricsElement.replaceChildren();
     transcript.textContent = "“新开线程”";
     response.textContent = "新的 Codex thread 已创建。下一次唤醒和文字任务都会进入这个线程。";
+    pushLyric("system", "新线程已创建");
     setMode("ready");
     setWorker("orchestrator", "Fresh thread ready");
   } catch (error) {
@@ -1186,6 +1253,13 @@ if (currentWindow) {
   setWorker("orchestrator", visualPreviewMode === "working" ? "Codex working" : "Visual preview");
   if (visualPreviewMode === "working") {
     setWorker("developer", "Working");
+  }
+  if (["listening", "speaking", "working"].includes(visualPreviewMode)) {
+    pushLyric("user", "帮我看看 src 目录最近改了什么");
+    pushLyric("jarvis", visualPreviewMode === "working"
+      ? "好的，正在查看 git 历史并整理最近三笔提交的摘要…"
+      : "好的，src 目录最近的三笔提交分别是窗口控制、托盘图标和会话动画。");
+    if (visualPreviewMode === "speaking") pushLyric("system", "Codex Voice 已上线，直接对话");
   }
 }
 
