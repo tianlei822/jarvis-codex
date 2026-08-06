@@ -39,6 +39,7 @@ const state = {
 const WORKSPACE_KEY = "jarvis.workspace";
 const THREAD_KEY_PREFIX = "jarvis.threadId:";
 const PERMISSION_KEY = "jarvis.permissionMode";
+const AUTOSTART_KEY = "jarvis.autostart";
 const permissionLabels: Record<PermissionMode, string> = {
   safe: "安全模式 · 需要时确认",
   auto: "自动办公 · 当前目录自主执行",
@@ -46,7 +47,9 @@ const permissionLabels: Record<PermissionMode, string> = {
 };
 function storedPermissionMode(): PermissionMode {
   const value = localStorage.getItem(PERMISSION_KEY);
-  return value === "safe" || value === "full" ? value : "auto";
+  // "full" is never persisted: it applies to the current run only and falls
+  // back to "auto" on the next launch.
+  return value === "safe" ? value : "auto";
 }
 let workspace = "";
 let permissionMode = storedPermissionMode();
@@ -89,7 +92,12 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <header class="topbar hud-panel">
     <div class="brand"><i></i><strong>JARVIS</strong><span></span><em>CODEX VOICE SYSTEM</em></div>
     <div class="status"><i></i><b id="mode-label">INITIALIZING</b></div>
-    <button id="settings" class="icon-button" aria-label="设置">⌘</button>
+    <button id="settings" class="icon-button" aria-label="设置" title="设置">⌘</button>
+    <div class="window-controls">
+      <button id="win-quit" class="icon-button danger" aria-label="退出 Jarvis" title="退出 Jarvis">✕</button>
+      <button id="win-minimize" class="icon-button" aria-label="最小化" title="最小化">–</button>
+      <button id="win-hide" class="icon-button" aria-label="隐藏窗口" title="隐藏窗口">▾</button>
+    </div>
   </header>
   <section class="stage">
     <div class="avatar-window">
@@ -122,7 +130,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   </footer>
   <div id="degraded-banner" class="degraded-banner" hidden><b>JARVIS NEEDS PERMISSION</b><span id="degraded-copy">首次使用请允许麦克风和语音识别。</span></div>
   <dialog id="approval"><h2>高风险操作确认</h2><p id="approval-copy">Codex 请求执行需要确认的动作。</p><div><button id="deny">拒绝</button><button id="approve">允许一次</button></div></dialog>
-  <dialog id="settings-dialog"><h2>JARVIS SYSTEM</h2><dl><dt>Wake phrase</dt><dd>嗨 Jarvis / Hey Jarvis</dd><dt>Wake listener</dt><dd id="wake-auth">检测中</dd><dt>Codex thread</dt><dd id="thread-id">—</dd><dt>Workspace</dt><dd id="workspace">—</dd><dt>Permission</dt><dd id="permission-mode-label">—</dd><dt>Voice kernel</dt><dd id="voice-auth">检测中</dd></dl><label class="workspace-setting">工作目录<input id="workspace-setting" autocomplete="off" spellcheck="false"></label><fieldset class="permission-setting"><legend>Codex 操作权限</legend><label><input type="radio" name="permission-mode" value="safe"><span><b>安全模式</b><small>超出当前目录或高风险操作时询问</small></span></label><label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b>自动办公</b><small>当前目录内自主执行，越界操作直接阻止</small></span><em>推荐</em></label><label class="danger"><input type="radio" name="permission-mode" value="full"><span><b>完全访问</b><small>不限制目录且不询问，请谨慎使用</small></span></label></fieldset><p>权限切换会停止当前任务并重建 Codex 运行时，但会继续使用当前工作目录保存的 thread。</p><p>修改工作目录后，下次重启 Jarvis 生效。每个工作目录会续接自己的 Codex thread。</p><p>“新开线程”会结束当前任务并创建一个全新的 Codex thread；原线程仍保留在 Codex 历史记录中。</p><p>唤醒词在本机识别；Jarvis 页面通过 Codex app-server V3 WebRTC 进入官方 Voice 线程。认证复用本机 Codex 登录，不读取凭据、不模拟点击，也不建立第二套 GPT-Live。</p><div class="settings-actions"><button id="new-thread" class="new-thread">＋ 新开线程</button><span></span><button id="save-settings">保存</button><button id="close-settings">关闭</button></div></dialog>
+  <dialog id="settings-dialog"><h2>JARVIS SYSTEM</h2><dl><dt>Wake phrase</dt><dd>嗨 Jarvis / Hey Jarvis</dd><dt>Wake listener</dt><dd id="wake-auth">检测中</dd><dt>Codex thread</dt><dd id="thread-id">—</dd><dt>Workspace</dt><dd id="workspace">—</dd><dt>Permission</dt><dd id="permission-mode-label">—</dd><dt>Voice kernel</dt><dd id="voice-auth">检测中</dd></dl><label class="workspace-setting">工作目录<input id="workspace-setting" autocomplete="off" spellcheck="false"></label><label class="autostart-setting"><input type="checkbox" id="autostart-setting"><span>登录后自动启动 Jarvis（后台监听唤醒词）</span></label><fieldset class="permission-setting"><legend>Codex 操作权限</legend><label><input type="radio" name="permission-mode" value="safe"><span><b>安全模式</b><small>超出当前目录或高风险操作时询问</small></span></label><label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b>自动办公</b><small>当前目录内自主执行，越界操作直接阻止</small></span><em>推荐</em></label><label class="danger"><input type="radio" name="permission-mode" value="full"><span><b>完全访问</b><small>不限制目录且不询问，请谨慎使用</small></span></label></fieldset><p>权限切换会停止当前任务并重建 Codex 运行时，但会继续使用当前工作目录保存的 thread。“完全访问”仅对本次运行生效，重启 Jarvis 后自动回落为“自动办公”，避免全权限被静默继承。</p><p>修改工作目录后，下次重启 Jarvis 生效。每个工作目录会续接自己的 Codex thread。</p><p>“新开线程”会结束当前任务并创建一个全新的 Codex thread；原线程仍保留在 Codex 历史记录中。</p><p>唤醒词在本机识别；Jarvis 页面通过 Codex app-server V3 WebRTC 进入官方 Voice 线程。认证复用本机 Codex 登录，不读取凭据、不模拟点击，也不建立第二套 GPT-Live。</p><div class="settings-actions"><button id="new-thread" class="new-thread">＋ 新开线程</button><span></span><button id="save-settings">保存</button><button id="close-settings">关闭</button></div></dialog>
 </main>`;
 
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector)!;
@@ -136,8 +144,11 @@ const settings = $("#settings-dialog") as HTMLDialogElement;
 const characterRig = $<HTMLElement>(".character-rig");
 const hoverControls = $<HTMLElement>(".controls");
 const settingsButton = $<HTMLButtonElement>("#settings");
+const windowControls = $<HTMLElement>(".window-controls");
 let controlsHideTimer: number | undefined;
 let characterActionTimer: number | undefined;
+let quitArmed = false;
+let quitArmTimer: number | undefined;
 
 function revealControls() {
   if (controlsHideTimer !== undefined) window.clearTimeout(controlsHideTimer);
@@ -146,7 +157,11 @@ function revealControls() {
 
 function scheduleControlsHide() {
   if (controlsHideTimer !== undefined) window.clearTimeout(controlsHideTimer);
-  controlsHideTimer = window.setTimeout(() => shell.classList.remove("controls-visible"), 1500);
+  controlsHideTimer = window.setTimeout(() => {
+    // The quit confirm must stay clickable for its full arming window.
+    if (quitArmed) return;
+    shell.classList.remove("controls-visible");
+  }, 1500);
 }
 
 type CharacterAction = "acknowledge" | "approval" | "complete" | "error";
@@ -161,7 +176,7 @@ function triggerCharacterAction(action: CharacterAction, duration = 1100) {
   characterActionTimer = window.setTimeout(() => shell.classList.remove(`action-${action}`), duration);
 }
 
-for (const area of [characterRig, hoverControls, settingsButton]) {
+for (const area of [characterRig, hoverControls, settingsButton, windowControls]) {
   area.addEventListener("pointerenter", revealControls);
   area.addEventListener("pointerleave", scheduleControlsHide);
 }
@@ -170,7 +185,13 @@ shell.addEventListener("focusin", (event) => {
 });
 shell.addEventListener("focusout", scheduleControlsHide);
 
-let approvalId: number | string | undefined;
+type ApprovalRequest = { id: number | string; method: string };
+const approvalQueue: ApprovalRequest[] = [];
+function presentNextApproval() {
+  if (approval.open || approvalQueue.length === 0) return;
+  $("#approval-copy").textContent = `Codex 请求：${approvalQueue[0].method}`;
+  approval.showModal();
+}
 const copy: Record<Mode, [string, string]> = {
   booting: ["INITIALIZING", "SYSTEM BOOT"], ready: ["READY", "CODEX VOICE STANDBY"],
   "voice-starting": ["VOICE LINKING", "OPENING CODEX VOICE"], listening: ["LISTENING", "OFFICIAL VOICE ONLINE"],
@@ -449,12 +470,23 @@ function drawParticleField(now: number) {
 
 if (characterImage.complete && characterImage.naturalWidth) prepareVisualParticles();
 else characterImage.addEventListener("load", prepareVisualParticles, { once: true });
-new ResizeObserver(() => prepareVisualParticles()).observe(shell);
+let particleResizeTimer: number | undefined;
+new ResizeObserver(() => {
+  // Re-sampling the character into particles scans the full window canvas;
+  // debounce so a live resize does not do it every frame.
+  if (particleResizeTimer !== undefined) window.clearTimeout(particleResizeTimer);
+  particleResizeTimer = window.setTimeout(() => prepareVisualParticles(), 180);
+}).observe(shell);
 requestAnimationFrame(drawParticleField);
 
+const analyserSamples = new WeakMap<AnalyserNode, Uint8Array<ArrayBuffer>>();
 function analyserLevel(analyser: AnalyserNode | null) {
   if (!analyser) return 0;
-  const samples = new Uint8Array(analyser.fftSize);
+  let samples = analyserSamples.get(analyser);
+  if (!samples || samples.length !== analyser.fftSize) {
+    samples = new Uint8Array(analyser.fftSize);
+    analyserSamples.set(analyser, samples);
+  }
   analyser.getByteTimeDomainData(samples);
   let energy = 0;
   for (const sample of samples) {
@@ -508,7 +540,9 @@ function updateVoiceInfo(info: DirectVoice) {
 async function handle(message: Message) {
   if (message.id !== undefined && message.method) {
     triggerCharacterAction("approval", 1800);
-    approvalId = message.id; $("#approval-copy").textContent = `Codex 请求：${message.method}`; approval.showModal(); return;
+    approvalQueue.push({ id: message.id, method: String(message.method) });
+    presentNextApproval();
+    return;
   }
   const method = message.method, params = message.params;
   if (method === "thread/realtime/sdp") {
@@ -853,9 +887,52 @@ function syncPermissionControls() {
   $("#permission-mode-label").textContent = permissionLabels[permissionMode];
 }
 
-$("#settings").addEventListener("click", () => {
+$("#settings").addEventListener("click", async () => {
   syncPermissionControls();
+  if (currentWindow) {
+    try { ($("#autostart-setting") as HTMLInputElement).checked = await invoke<boolean>("autostart_enabled"); }
+    catch { /* autostart plugin unavailable */ }
+  }
   settings.showModal();
+});
+// Frameless window: custom controls replace the native titlebar.
+$("#win-minimize").addEventListener("click", () => void currentWindow?.minimize());
+$("#win-hide").addEventListener("click", () => void currentWindow?.hide());
+const quitButton = $("#win-quit") as HTMLButtonElement;
+function disarmQuit() {
+  quitArmed = false;
+  quitButton.classList.remove("arming");
+  quitButton.textContent = "✕";
+  quitButton.title = "退出 Jarvis";
+  scheduleControlsHide();
+}
+quitButton.addEventListener("click", async () => {
+  if (!currentWindow) return;
+  if (!quitArmed) {
+    quitArmed = true;
+    revealControls();
+    quitButton.classList.add("arming");
+    quitButton.textContent = "确认";
+    quitButton.title = "再次点击确认退出 Jarvis";
+    quitArmTimer = window.setTimeout(disarmQuit, 2600);
+    return;
+  }
+  window.clearTimeout(quitArmTimer);
+  quitArmed = false;
+  quitButton.disabled = true;
+  response.textContent = "正在关闭 Jarvis…";
+  try { await invoke("quit_jarvis"); }
+  catch {
+    quitButton.disabled = false;
+    disarmQuit();
+  }
+});
+// Dragging starts from the non-interactive topbar zones (brand and status),
+// which only capture the pointer while the HUD overlay is visible.
+shell.addEventListener("mousedown", (event) => {
+  if (event.button !== 0 || !currentWindow) return;
+  const target = event.target as Element | null;
+  if (target?.closest(".brand, .status")) void currentWindow.startDragging();
 });
 $("#close-settings").addEventListener("click", () => settings.close());
 $("#new-thread").addEventListener("click", async () => {
@@ -917,7 +994,8 @@ $("#save-settings").addEventListener("click", async () => {
     try { await invoke("stop_all"); } catch { /* no active runtime */ }
     await invoke("shutdown");
     permissionMode = nextPermission;
-    localStorage.setItem(PERMISSION_KEY, permissionMode);
+    // Only "safe" and "auto" survive a restart; "full" is session-scoped.
+    if (permissionMode !== "full") localStorage.setItem(PERMISSION_KEY, permissionMode);
     state.session = null;
     state.directVoice = null;
     syncPermissionControls();
@@ -925,10 +1003,27 @@ $("#save-settings").addEventListener("click", async () => {
     response.textContent = `权限已切换为“${permissionLabels[permissionMode]}”，下一次任务将续接当前 Codex thread。`;
     await armWakeListener();
   }
+  if (currentWindow) {
+    const autostartChecked = ($("#autostart-setting") as HTMLInputElement).checked;
+    try {
+      await invoke("set_autostart", { enabled: autostartChecked });
+      localStorage.setItem(AUTOSTART_KEY, autostartChecked ? "on" : "off");
+    } catch (error) {
+      response.textContent = `自启动设置失败：${String(error)}`;
+    }
+  }
   settings.close();
 });
 for (const [selector, approved] of [["#approve", true], ["#deny", false]] as const) {
-  $(selector).addEventListener("click", async () => { await invoke("resolve_server_request", { requestId: approvalId, approved }); approval.close(); });
+  $(selector).addEventListener("click", async () => {
+    const next = approvalQueue.shift();
+    approval.close();
+    if (next) {
+      try { await invoke("resolve_server_request", { requestId: next.id, approved }); }
+      catch { /* request already resolved or runtime restarted */ }
+    }
+    presentNextApproval();
+  });
 }
 
 if (currentWindow) {
@@ -942,6 +1037,12 @@ if (currentWindow) {
     syncPermissionControls();
     setWorker("orchestrator", "Wake word starting");
     setMode("ready");
+    // First run: opt the user into login autostart once, then leave it under
+    // their control in settings.
+    if (localStorage.getItem(AUTOSTART_KEY) === null) {
+      try { await invoke("set_autostart", { enabled: true }); } catch { /* LaunchAgent unavailable */ }
+      localStorage.setItem(AUTOSTART_KEY, "on");
+    }
     const backgroundStart = await invoke<boolean>("startup_is_background");
     if (!backgroundStart) {
       const microphoneAuthorization = await invoke<string>("request_microphone_permission");
@@ -952,10 +1053,13 @@ if (currentWindow) {
           "请在系统设置 → 隐私与安全性 → 麦克风中允许 Jarvis Codex。";
       }
     }
-    await armWakeListener();
     updateVoiceInfo(await invoke<DirectVoice>("direct_voice_status"));
+    // A cold wake must release the freshly spawned listener before WebRTC
+    // grabs the microphone, so consume it before arming a new one.
     if (await invoke<boolean>("consume_cold_wake")) {
       transcript.textContent = "“嗨，Jarvis”";
+    } else {
+      await armWakeListener();
     }
   } catch (error) { setMode("stopped"); response.textContent = `启动失败：${String(error)}`; }
 } else {

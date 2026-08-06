@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
+    io::Read,
     path::PathBuf,
     process::Stdio,
     sync::{
@@ -83,6 +84,7 @@ struct CodexRuntime {
     writer: Mutex<ChildStdin>,
     child: Mutex<Child>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    server_requests: Mutex<HashSet<String>>,
     next_id: AtomicU64,
     thread_id: RwLock<Option<String>>,
     active_turn: RwLock<Option<String>>,
@@ -209,6 +211,7 @@ impl CodexRuntime {
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             pending: Mutex::new(HashMap::new()),
+            server_requests: Mutex::new(HashSet::new()),
             next_id: AtomicU64::new(1),
             thread_id: RwLock::new(None),
             active_turn: RwLock::new(None),
@@ -227,6 +230,7 @@ impl CodexRuntime {
                 let Ok(message) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
+                #[cfg(debug_assertions)]
                 eprintln!(
                     "codex rpc: id={} method={}",
                     message
@@ -253,6 +257,14 @@ impl CodexRuntime {
                         }
                     }
                     continue;
+                }
+                // A message carrying both `id` and `method` is a server-initiated
+                // request. Register its id so the WebView can only resolve
+                // requests that actually arrived from Codex.
+                if let Some(id) = message.get("id") {
+                    if let Some(runtime) = weak.upgrade() {
+                        runtime.server_requests.lock().await.insert(rpc_id_key(id));
+                    }
                 }
                 if let Some(runtime) = weak.upgrade() {
                     match message.get("method").and_then(Value::as_str) {
@@ -320,10 +332,15 @@ impl CodexRuntime {
             self.pending.lock().await.remove(&id);
             return Err(error);
         }
-        timeout(Duration::from_secs(90), receiver)
-            .await
-            .map_err(|_| format!("{method} 响应超时"))?
-            .map_err(|_| format!("{method} 响应通道关闭"))?
+        match timeout(Duration::from_secs(90), receiver).await {
+            Ok(result) => result.map_err(|_| format!("{method} 响应通道关闭"))?,
+            Err(_) => {
+                // Drop the pending entry so a late or missing response cannot
+                // accumulate stale senders in the map.
+                self.pending.lock().await.remove(&id);
+                Err(format!("{method} 响应超时"))
+            }
+        }
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
@@ -510,53 +527,66 @@ fn start_wake_supervisor(app: AppHandle) {
             state
                 .wake_pid
                 .store(child.id().unwrap_or(0), Ordering::SeqCst);
-            let mut processed = 0usize;
+            // Read the event file incrementally: the helper appends one JSON
+            // line per event, so only bytes past the previous offset are new.
+            // A trailing partial line stays buffered until it is completed.
+            let mut event_reader = fs::File::open(&event_file).ok();
+            let mut unparsed: Vec<u8> = Vec::new();
 
             loop {
-                let content = fs::read_to_string(&event_file).unwrap_or_default();
-                let lines: Vec<&str> = content.lines().collect();
-                for line in lines.iter().skip(processed) {
-                    let Ok(message) = serde_json::from_str::<Value>(line) else {
-                        continue;
-                    };
-                    match message.get("type").and_then(Value::as_str) {
-                        Some("authorization") => {
-                            let authorization = message
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .unwrap_or("unknown");
-                            *state.wake_authorization.write().await = authorization.to_owned();
-                            // `notDetermined` means the helper has just asked
-                            // macOS for access. Keep it alive so the native
-                            // permission sheet can complete its callback.
-                            if matches!(authorization, "denied" | "restricted") {
-                                state.wake_enabled.store(false, Ordering::SeqCst);
+                if event_reader.is_none() {
+                    event_reader = fs::File::open(&event_file).ok();
+                }
+                if let Some(reader) = event_reader.as_mut() {
+                    let _ = reader.read_to_end(&mut unparsed);
+                }
+                if let Some(end) = unparsed.iter().rposition(|byte| *byte == b'\n') {
+                    let complete: Vec<u8> = unparsed.drain(..=end).collect();
+                    for line in complete.split(|byte| *byte == b'\n') {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+                            continue;
+                        };
+                        match message.get("type").and_then(Value::as_str) {
+                            Some("authorization") => {
+                                let authorization = message
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown");
+                                *state.wake_authorization.write().await = authorization.to_owned();
+                                // `notDetermined` means the helper has just asked
+                                // macOS for access. Keep it alive so the native
+                                // permission sheet can complete its callback.
+                                if matches!(authorization, "denied" | "restricted") {
+                                    state.wake_enabled.store(false, Ordering::SeqCst);
+                                }
                             }
+                            Some("ready") => {
+                                state.wake_ready.store(true, Ordering::SeqCst);
+                            }
+                            Some("wake") => {
+                                woke = true;
+                                state.wake_enabled.store(false, Ordering::SeqCst);
+                                state.wake_ready.store(false, Ordering::SeqCst);
+                                raise_jarvis_window(&app);
+                            }
+                            Some("error") => {
+                                *state.wake_authorization.write().await = message
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("wake listener error")
+                                    .to_owned();
+                            }
+                            _ => {}
                         }
-                        Some("ready") => {
-                            state.wake_ready.store(true, Ordering::SeqCst);
+                        let _ = app.emit("jarvis-wake-status", wake_status_value(&state).await);
+                        if woke {
+                            break;
                         }
-                        Some("wake") => {
-                            woke = true;
-                            state.wake_enabled.store(false, Ordering::SeqCst);
-                            state.wake_ready.store(false, Ordering::SeqCst);
-                            raise_jarvis_window(&app);
-                        }
-                        Some("error") => {
-                            *state.wake_authorization.write().await = message
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("wake listener error")
-                                .to_owned();
-                        }
-                        _ => {}
-                    }
-                    let _ = app.emit("jarvis-wake-status", wake_status_value(&state).await);
-                    if woke {
-                        break;
                     }
                 }
-                processed = lines.len();
                 if woke || !state.wake_enabled.load(Ordering::SeqCst) {
                     break;
                 }
@@ -600,9 +630,10 @@ async fn arm_wake_listener(app: AppHandle) -> Result<WakeStatus, String> {
     Ok(wake_status_value(&app.state::<AppState>()).await)
 }
 
-#[tauri::command]
-async fn disarm_wake_listener(app: AppHandle) -> Result<WakeStatus, String> {
-    let state = app.state::<AppState>();
+/// Terminate the wake listener and wait until the supervisor has observed
+/// `wake_enabled = false`. The supervisor can cross this call in flight, so
+/// the wait is what makes a subsequent mic grab reliable.
+async fn kill_wake_listener(state: &AppState) {
     state.wake_enabled.store(false, Ordering::SeqCst);
     state.wake_ready.store(false, Ordering::SeqCst);
     let pid = state.wake_pid.swap(0, Ordering::SeqCst);
@@ -612,18 +643,22 @@ async fn disarm_wake_listener(app: AppHandle) -> Result<WakeStatus, String> {
             .status()
             .await;
     }
-    // The supervisor starts asynchronously and can cross this command in
-    // flight. Keep terminating until it has observed wake_enabled=false.
+    let _ = Command::new("/usr/bin/pkill")
+        .args(["-x", "JarvisWakeListener"])
+        .status()
+        .await;
     for _ in 0..15 {
-        let _ = Command::new("/usr/bin/pkill")
-            .args(["-x", "JarvisWakeListener"])
-            .status()
-            .await;
         if !state.wake_supervisor_running.load(Ordering::SeqCst) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+#[tauri::command]
+async fn disarm_wake_listener(app: AppHandle) -> Result<WakeStatus, String> {
+    let state = app.state::<AppState>();
+    kill_wake_listener(&state).await;
     // AVAudioEngine releases the input device asynchronously after SIGTERM.
     // Starting WebRTC in the same tick can otherwise fail with NotAllowedError.
     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -642,25 +677,7 @@ async fn consume_cold_wake(app: AppHandle, state: State<'_, AppState>) -> Result
     }
     // Replay a cold launch through the same external event path as a normal
     // warm wake, but only after the newly spawned listener fully releases mic.
-    state.wake_enabled.store(false, Ordering::SeqCst);
-    state.wake_ready.store(false, Ordering::SeqCst);
-    let pid = state.wake_pid.swap(0, Ordering::SeqCst);
-    if pid > 0 {
-        let _ = Command::new("/bin/kill")
-            .arg(pid.to_string())
-            .status()
-            .await;
-    }
-    for _ in 0..15 {
-        let _ = Command::new("/usr/bin/pkill")
-            .args(["-x", "JarvisWakeListener"])
-            .status()
-            .await;
-        if !state.wake_supervisor_running.load(Ordering::SeqCst) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    kill_wake_listener(&state).await;
     tokio::time::sleep(Duration::from_millis(350)).await;
     raise_jarvis_window(&app);
     let _ = app.emit("jarvis-wake", json!({"ok": true, "cold": true}));
@@ -896,10 +913,13 @@ async fn stop_all(state: State<'_, AppState>) -> Result<(), String> {
     };
     let thread_id = runtime.thread().await?;
     // A realtime handoff and STOP can cross in flight. Re-check briefly so a
-    // turn that starts just after realtime/stop is interrupted as well.
+    // turn that starts just after realtime/stop is interrupted as well, but
+    // exit early once two consecutive checks see no active turn.
     let mut interrupted_turn: Option<String> = None;
+    let mut idle_checks = 0;
     for _ in 0..6 {
         if let Some(turn_id) = runtime.active_turn.read().await.clone() {
+            idle_checks = 0;
             if interrupted_turn.as_deref() != Some(turn_id.as_str()) {
                 let _ = runtime
                     .request(
@@ -908,6 +928,11 @@ async fn stop_all(state: State<'_, AppState>) -> Result<(), String> {
                     )
                     .await;
                 interrupted_turn = Some(turn_id);
+            }
+        } else {
+            idle_checks += 1;
+            if idle_checks >= 2 {
+                break;
             }
         }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -935,6 +960,13 @@ async fn stop_all(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn rpc_id_key(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("str:{text}"),
+        other => format!("num:{other}"),
+    }
+}
+
 #[tauri::command]
 async fn resolve_server_request(
     state: State<'_, AppState>,
@@ -942,12 +974,50 @@ async fn resolve_server_request(
     approved: bool,
 ) -> Result<(), String> {
     let runtime = runtime(&state).await?;
+    // Only server-initiated requests observed on the Codex stream may be
+    // resolved; this removes arbitrary or replayed approval ids.
+    if !runtime
+        .server_requests
+        .lock()
+        .await
+        .remove(&rpc_id_key(&request_id))
+    {
+        return Err("未知或已处理的审批请求".to_owned());
+    }
     runtime.write(&json!({"id": request_id, "result": {"decision": if approved {"accept"} else {"decline"}}})).await
 }
 
 #[tauri::command]
 async fn shutdown(state: State<'_, AppState>) -> Result<(), String> {
     terminate_runtime(&state).await
+}
+
+#[tauri::command]
+async fn quit_jarvis(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // Graceful teardown: release the microphone listener and the Codex
+    // app-server child before exiting.
+    kill_wake_listener(&state).await;
+    let _ = terminate_runtime(&state).await;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn autostart_enabled(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let launcher = app.autolaunch();
+    let result = if enabled {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    result.map_err(|error| error.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -982,15 +1052,19 @@ pub fn run() {
             send_text,
             stop_all,
             resolve_server_request,
-            shutdown
+            shutdown,
+            quit_jarvis,
+            autostart_enabled,
+            set_autostart
         ])
         .setup(move |app| {
-            use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+            use tauri_plugin_autostart::MacosLauncher;
             app.handle().plugin(tauri_plugin_autostart::init(
                 MacosLauncher::LaunchAgent,
                 Some(vec!["--background"]),
             ))?;
-            let _ = app.autolaunch().enable();
+            // Autostart is opt-in from the renderer (settings toggle), not
+            // forced on every launch.
             if let Some(window) = app.get_webview_window("main") {
                 if background_start {
                     let _ = window.hide();
