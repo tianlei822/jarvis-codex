@@ -219,17 +219,23 @@ function roleOf(params: any) {
   return text.includes("research") ? "researcher" : text.includes("review") ? "reviewer" :
     text.includes("developer") || text.includes("commandexecution") || text.includes("filechange") ? "developer" : "orchestrator";
 }
+const waveCanvas = $("#wave") as HTMLCanvasElement;
+// The avatar surface keeps the wave canvas hidden; only the level decay in
+// this loop matters there, so skip drawing into the invisible canvas.
+const waveCanvasVisible = waveCanvas.offsetParent !== null;
 function drawWave() {
-  const canvas = $("#wave") as HTMLCanvasElement, context = canvas.getContext("2d")!;
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  const time = performance.now() / 370, amplitude = 5 + state.level * 42 + (state.mode === "speaking" ? 22 : 0);
-  context.beginPath();
-  for (let x = 0; x <= canvas.width; x += 3) {
-    const y = canvas.height / 2 + (Math.sin(x * .085 + time * 2.2) + Math.sin(x * .031 - time) * .55) * amplitude * Math.sin(x / canvas.width * Math.PI) * .48;
-    x ? context.lineTo(x, y) : context.moveTo(x, y);
+  if (waveCanvasVisible) {
+    const context = waveCanvas.getContext("2d")!;
+    context.clearRect(0, 0, waveCanvas.width, waveCanvas.height);
+    const time = performance.now() / 370, amplitude = 5 + state.level * 42 + (state.mode === "speaking" ? 22 : 0);
+    context.beginPath();
+    for (let x = 0; x <= waveCanvas.width; x += 3) {
+      const y = waveCanvas.height / 2 + (Math.sin(x * .085 + time * 2.2) + Math.sin(x * .031 - time) * .55) * amplitude * Math.sin(x / waveCanvas.width * Math.PI) * .48;
+      x ? context.lineTo(x, y) : context.moveTo(x, y);
+    }
+    context.strokeStyle = state.mode === "working" ? "#ff9d2e" : state.mode === "stopped" ? "#ff3d33" : "#22c7ff";
+    context.shadowColor = context.strokeStyle; context.shadowBlur = 15; context.lineWidth = 2; context.stroke();
   }
-  context.strokeStyle = state.mode === "working" ? "#ff9d2e" : state.mode === "stopped" ? "#ff3d33" : "#22c7ff";
-  context.shadowColor = context.strokeStyle; context.shadowBlur = 15; context.lineWidth = 2; context.stroke();
   state.level *= .9; requestAnimationFrame(drawWave);
 }
 drawWave();
@@ -422,12 +428,61 @@ function drawFormationEnergy(now: number, rawProgress: number) {
   }
 }
 
+function particleFieldCenter() {
+  return {
+    x: particleTargetBounds.left + particleTargetBounds.width / 2,
+    y: particleTargetBounds.top + particleTargetBounds.height / 2,
+    radius: Math.max(particleTargetBounds.width, particleTargetBounds.height) * .5,
+  };
+}
+
+// Conversation-mode rings around the character: voice ripples while Jarvis
+// speaks, a sonar ring while listening, sweeping arcs while Codex works.
+function drawAmbientRings(now: number) {
+  const { x, y, radius } = particleFieldCenter();
+  const level = state.level;
+  particleContext.save();
+  particleContext.globalCompositeOperation = "lighter";
+  if (state.mode === "speaking") {
+    const strength = .25 + level * .75;
+    for (let index = 0; index < 3; index += 1) {
+      const progress = ((now / 1500) + index / 3) % 1;
+      const ringRadius = radius * (1.02 + progress * (.52 + level * .4));
+      particleContext.beginPath();
+      particleContext.ellipse(x, y, ringRadius, ringRadius * .92, 0, 0, Math.PI * 2);
+      particleContext.strokeStyle = `rgba(34,199,255,${(1 - progress) * .36 * strength})`;
+      particleContext.lineWidth = 1.7 - progress;
+      particleContext.stroke();
+    }
+  } else if (state.mode === "listening") {
+    particleContext.beginPath();
+    particleContext.setLineDash([10, 26]);
+    particleContext.lineDashOffset = -now / 24;
+    particleContext.ellipse(x, y, radius * 1.1, radius, 0, 0, Math.PI * 2);
+    particleContext.strokeStyle = `rgba(34,199,255,${.16 + level * .32})`;
+    particleContext.lineWidth = 1;
+    particleContext.stroke();
+    particleContext.setLineDash([]);
+  } else if (state.mode === "working") {
+    for (const [direction, offset, scale] of [[1, 0, 1.12], [-1, Math.PI, 1.26]] as const) {
+      const start = direction * now / 900 + offset;
+      particleContext.beginPath();
+      particleContext.ellipse(x, y, radius * scale, radius * scale * .94, 0, start, start + Math.PI * .62);
+      particleContext.strokeStyle = "rgba(255,155,47,.42)";
+      particleContext.lineWidth = 1.4;
+      particleContext.stroke();
+    }
+  }
+  particleContext.restore();
+}
+
 function drawParticleField(now: number) {
   particleContext.clearRect(0, 0, particleCanvas.width, particleCanvas.height);
   if (visualParticles.length) {
     const rawProgress = (now - formationStartedAt) / FORMATION_DURATION;
     const forming = rawProgress >= 0 && rawProgress < 1.08;
-    const idleStrength = state.mode === "speaking" ? .18 + state.level * .48 : state.mode === "working" ? .12 : .045;
+    const idleStrength = state.mode === "speaking" ? .2 + state.level * .55 : state.mode === "working" ? .12 : .07;
+    const center = particleFieldCenter();
     particleContext.globalCompositeOperation = "lighter";
     for (const particle of visualParticles) {
       const localRaw = forming ? (rawProgress - particle.delay) / (1 - particle.delay) : 1;
@@ -435,8 +490,25 @@ function drawParticleField(now: number) {
       const point = particlePosition(particle, progress);
       const previous = particlePosition(particle, Math.max(0, progress - (.035 + particle.size * .008)));
       const drift = forming ? 0 : Math.sin(now / 760 + particle.phase) * (1.1 + state.level * 3.2);
-      const x = point.x + drift;
-      const y = point.y + Math.cos(now / 830 + particle.phase) * (forming ? 0 : 1.4);
+      let x = point.x + drift;
+      let y = point.y + Math.cos(now / 830 + particle.phase) * (forming ? 0 : 1.4);
+      if (!forming) {
+        if (state.mode === "speaking") {
+          // Radial pulse: particles breathe outward with the voice energy.
+          const deltaX = x - center.x, deltaY = y - center.y;
+          const distance = Math.max(1, Math.hypot(deltaX, deltaY));
+          const push = state.level * 30 * (.6 + .4 * Math.sin(now / 300 + particle.phase));
+          x += deltaX / distance * push;
+          y += deltaY / distance * push;
+        } else if (state.mode === "listening" || state.mode === "working") {
+          // Slow orbit around the character; faster when Codex is working.
+          const speed = state.mode === "working" ? .00022 : .00008;
+          const angle = now * speed * (particle.amber ? 1.35 : 1) + particle.phase;
+          const orbit = state.mode === "working" ? 9 : 5;
+          x += Math.cos(angle) * orbit;
+          y += Math.sin(angle) * orbit * .8;
+        }
+      }
       const alpha = forming
         ? localRaw < 0
           ? .12 + Math.sin(now / 180 + particle.phase) * .08
@@ -463,6 +535,7 @@ function drawParticleField(now: number) {
       particleContext.fill();
     }
     if (forming) drawFormationEnergy(now, rawProgress);
+    else drawAmbientRings(now);
     particleContext.globalCompositeOperation = "source-over";
   }
   requestAnimationFrame(drawParticleField);
@@ -506,7 +579,7 @@ function updateAudioMeters() {
         : state.mode === "listening"
           ? .08 + Math.sin(time / 430) * .035
           : 0;
-    shell.style.setProperty("--voice-pulse", String(1 + state.level * .026));
+    shell.style.setProperty("--voice-pulse", String(1 + state.level * .05));
     shell.style.setProperty("--voice-glow", String(.45 + state.level * .55));
     requestAnimationFrame(updateAudioMeters);
     return;
@@ -514,7 +587,7 @@ function updateAudioMeters() {
   const micLevel = analyserLevel(microphoneAnalyser);
   const speakerLevel = analyserLevel(remoteAnalyser);
   state.level = Math.max(state.level, micLevel, speakerLevel);
-  shell.style.setProperty("--voice-pulse", String(1 + state.level * .026));
+  shell.style.setProperty("--voice-pulse", String(1 + state.level * .05));
   shell.style.setProperty("--voice-glow", String(.45 + state.level * .55));
   if (state.directVoice?.voiceActive && !state.agentWorking) {
     if (speakerLevel > 0.08 && state.mode !== "speaking") setMode("speaking");
@@ -534,6 +607,19 @@ function updateVoiceInfo(info: DirectVoice) {
     state.session = { threadId: info.threadId, cwd: workspace };
     $("#thread-id").textContent = info.threadId;
     localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, info.threadId);
+  }
+}
+
+function failAgentTurn(detail: string) {
+  state.agentWorking = false;
+  triggerCharacterAction("error");
+  setMode("degraded");
+  banner.hidden = false;
+  $("#degraded-copy").textContent = detail;
+  response.textContent = detail;
+  setWorker("orchestrator", "Error", false);
+  for (const role of ["developer", "researcher", "reviewer"]) {
+    setWorker(role, "Standby", false);
   }
 }
 
@@ -596,13 +682,18 @@ async function handle(message: Message) {
       setMode("working");
       setWorker("orchestrator", "Delegating to Codex");
     }
+  } else if (method === "error") {
+    const detail = params?.error?.message ?? params?.message ?? "Codex task failed";
+    if (params?.willRetry === true) {
+      response.textContent = `Codex 暂时出错，正在重试：${detail}`;
+      setMode("working");
+      setWorker("orchestrator", "Retrying");
+    } else {
+      failAgentTurn(detail);
+    }
   } else if (method === "thread/realtime/error") {
-    triggerCharacterAction("error");
-    setMode("degraded");
-    banner.hidden = false;
     const detail = params?.message ?? "Codex Voice realtime error";
-    $("#degraded-copy").textContent = detail;
-    response.textContent = detail;
+    failAgentTurn(detail);
   } else if (method === "thread/realtime/closed") {
     cleanupPeer();
     updateVoiceInfo({
@@ -627,6 +718,10 @@ async function handle(message: Message) {
     agentMessageBuffer += delta;
     if (agentMessageBuffer) response.textContent = agentMessageBuffer;
   } else if (method === "turn/completed") {
+    if (params?.turn?.status === "failed") {
+      failAgentTurn(params.turn.error?.message ?? "Codex task failed");
+      return;
+    }
     state.agentWorking = false;
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
@@ -847,21 +942,26 @@ $("#command-form").addEventListener("submit", async (event) => {
   }
   if (state.directVoice?.voiceActive) {
     response.textContent = "已将文字作为用户话语注入当前 Codex Voice 会话。";
-    await invoke("append_codex_voice_text", { text });
+    try { await invoke("append_codex_voice_text", { text }); }
+    catch (error) { failAgentTurn(String(error)); }
     return;
   }
-  if (!state.session) {
-    state.session = await invoke<Session>("start_jarvis", {
-      cwd: workspace,
-      threadId: savedThreadId(),
-      permissionMode,
-    });
-    localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, state.session.threadId);
-    $("#thread-id").textContent = state.session.threadId;
-    $("#workspace").textContent = state.session.cwd;
+  try {
+    if (!state.session) {
+      state.session = await invoke<Session>("start_jarvis", {
+        cwd: workspace,
+        threadId: savedThreadId(),
+        permissionMode,
+      });
+      localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, state.session.threadId);
+      $("#thread-id").textContent = state.session.threadId;
+      $("#workspace").textContent = state.session.cwd;
+    }
+    setMode("working");
+    await invoke("send_text", { text });
+  } catch (error) {
+    failAgentTurn(String(error));
   }
-  setMode("working");
-  await invoke("send_text", { text });
 });
 mic.addEventListener("click", () => {
   if (state.directVoice?.voiceActive || peer) void stopDirectVoice();
