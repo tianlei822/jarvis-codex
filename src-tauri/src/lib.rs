@@ -835,6 +835,7 @@ async fn start_codex_voice(
         "flushTranscriptTailOnSessionEnd": false,
         "codexResponsesAsItems": false,
         "codexResponseHandoffMode": "commentary",
+        "prompt": "Speak naturally and briefly. Do not say generic waiting or checking filler such as 'wait', 'checking', '稍等', or '我看看'. When delegating to Codex, give at most one concrete acknowledgement, then stay silent until Codex provides real progress or a final answer. Never imply completion before receiving the Codex result.",
         "transport": {"type": "webrtc", "sdp": sdp}
     });
     if let Some(voice) = voice {
@@ -1025,7 +1026,7 @@ pub fn run() {
     let arguments: Vec<String> = std::env::args().collect();
     let cold_wake_pending = arguments.iter().any(|argument| argument == "--jarvis-wake");
     let background_start = arguments.iter().any(|argument| argument == "--background");
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(AppState {
             runtime: Mutex::new(None),
             cold_wake_pending: AtomicBool::new(cold_wake_pending),
@@ -1058,6 +1059,10 @@ pub fn run() {
             set_autostart
         ])
         .setup(move |app| {
+            use tauri::{
+                menu::{Menu, MenuItem},
+                tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+            };
             use tauri_plugin_autostart::MacosLauncher;
             app.handle().plugin(tauri_plugin_autostart::init(
                 MacosLauncher::LaunchAgent,
@@ -1065,6 +1070,49 @@ pub fn run() {
             ))?;
             // Autostart is opt-in from the renderer (settings toggle), not
             // forced on every launch.
+
+            // Jarvis lives in the status bar, not the Dock. Accessory policy
+            // removes the Dock icon; the tray is the way back to the window.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let show_item = MenuItem::with_id(app, "tray-show", "显示 Jarvis", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray-quit", "退出 Jarvis", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Jarvis Codex")
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    // Left click restores the session directly: show the
+                    // window, undo minimize, and focus it.
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        raise_jarvis_window(tray.app_handle());
+                    }
+                })
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "tray-show" => raise_jarvis_window(app),
+                    "tray-quit" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app.state::<AppState>();
+                            kill_wake_listener(&state).await;
+                            let _ = terminate_runtime(&state).await;
+                            app.exit(0);
+                        });
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
+
             if let Some(window) = app.get_webview_window("main") {
                 if background_start {
                     let _ = window.hide();
@@ -1077,6 +1125,12 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Jarvis Codex");
+        .build(tauri::generate_context!())
+        .expect("error while building Jarvis Codex");
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            raise_jarvis_window(app_handle);
+        }
+    });
 }
