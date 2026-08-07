@@ -156,6 +156,20 @@ test("subtitle color palettes are configurable and persisted", () => {
   assert.match(localization, /subtitlePaletteTitle: "Subtitle colors"/);
 });
 
+test("Codex voice choices load dynamically and persist for the next session", () => {
+  assert.match(backend, /async fn list_codex_voices/);
+  assert.match(backend, /"thread\/realtime\/listVoices"/);
+  assert.doesNotMatch(backend, /const SUPPORTED: &\[&str\]/);
+  assert.match(frontend, /const VOICE_KEY = "jarvis\.voice"/);
+  assert.match(frontend, /id="voice-setting"/);
+  assert.match(frontend, /invoke<VoiceCatalog>\("list_codex_voices"/);
+  assert.match(frontend, /localStorage\.setItem\(VOICE_KEY, selectedVoice\)/);
+  assert.match(frontend, /voice: selectedVoice/);
+  assert.match(localization, /voiceSelectionTitle: "Codex 音色"/);
+  assert.match(localization, /voiceSelectionTitle: "Codex voice"/);
+  assert.match(styles, /\.voice-setting\{[^}]*grid-template-columns:auto 176px/);
+});
+
 test("settings and controls stay compact around Jarvis", () => {
   assert.match(styles, /\.settings-dialog::backdrop\{[^}]*background:transparent/);
   assert.match(styles, /\.settings-dialog\{[^}]*width:min\(520px/);
@@ -231,6 +245,14 @@ test("macOS runs without a Dock icon and exposes tray quick commands", () => {
   assert.match(frontend, /async function openSettings/);
 });
 
+test("status-bar menu keeps only Wake, Stop, and More at the top level", () => {
+  assert.match(backend, /menu::\{Menu, MenuItem, PredefinedMenuItem, Submenu\}/);
+  assert.match(backend, /Submenu::with_items\(/);
+  assert.match(backend, /Menu::with_items\(\s*app,\s*&\[&wake_item, &stop_item, &more_menu\]/);
+  assert.match(backend, /more: tauri::menu::Submenu/);
+  assert.match(backend, /\.set_text\(copy\.more\)/);
+});
+
 test("Command+J globally raises Jarvis without starting Voice", () => {
   assert.match(cargoManifest, /tauri-plugin-global-shortcut\s*=\s*"2\.3\.2"/);
   assert.match(backend, /Shortcut::new\(Some\(Modifiers::SUPER\), Code::KeyJ\)/);
@@ -255,6 +277,7 @@ test("language setting keeps the renderer and status-bar menu in sync", () => {
   assert.match(backend, /APP_LANGUAGE_ENGLISH\.store\(matches!\(language, AppLanguage::En\)/);
   assert.match(backend, /tray_menu_items/);
   assert.match(backend, /\.set_text\(copy\.toggle\)/);
+  assert.match(backend, /\.set_text\(copy\.more\)/);
   assert.match(backend, /localized_text\(\s*"无法更新状态栏语言"/);
   assert.match(styles, /\.language-switch\{[^}]*display:grid/);
   assert.match(localization, /export const LANGUAGE_KEY = "jarvis\.language"/);

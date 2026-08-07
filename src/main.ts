@@ -28,6 +28,7 @@ type WakeEvent = {
 };
 type PermissionMode = "safe" | "auto" | "full";
 type SubtitlePalette = "dual" | "ice" | "amber" | "mint";
+type VoiceCatalog = { voices: string[]; defaultVoice: string };
 
 const state = {
   mode: "booting" as Mode,
@@ -45,6 +46,8 @@ const PERMISSION_KEY = "jarvis.permissionMode";
 const AUTOSTART_KEY = "jarvis.autostart";
 const AUTOSTART_POLICY_KEY = "jarvis.autostartPolicy:v1";
 const SUBTITLE_PALETTE_KEY = "jarvis.subtitlePalette";
+const VOICE_KEY = "jarvis.voice";
+const FALLBACK_VOICE = "cove";
 let appLanguage = initialLanguage();
 const t = (key: TranslationKey, values?: Record<string, string | number>) =>
   translate(appLanguage, key, values);
@@ -66,6 +69,8 @@ function storedSubtitlePalette(): SubtitlePalette {
 let workspace = "";
 let permissionMode = storedPermissionMode();
 let subtitlePalette = storedSubtitlePalette();
+let selectedVoice = localStorage.getItem(VOICE_KEY)?.trim() || FALLBACK_VOICE;
+let voiceCatalogLoaded = false;
 const savedThreadId = () => localStorage.getItem(`${THREAD_KEY_PREFIX}${workspace}`);
 let peer: RTCPeerConnection | null = null;
 let microphoneStream: MediaStream | null = null;
@@ -187,6 +192,10 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
           <button type="button" data-language="zh" aria-pressed="${appLanguage === "zh"}">中文</button>
           <button type="button" data-language="en" aria-pressed="${appLanguage === "en"}">English</button>
         </div>
+      </section>
+      <section class="settings-section voice-setting">
+        <header><b data-i18n="voiceSelectionTitle">${t("voiceSelectionTitle")}</b><span data-i18n="voiceSelectionNextSession">${t("voiceSelectionNextSession")}</span></header>
+        <select id="voice-setting" data-i18n-aria-label="voiceSelectionLabel" aria-label="${t("voiceSelectionLabel")}"><option value="cove">Cove</option></select>
       </section>
       <section class="settings-section subtitle-setting">
         <header><b data-i18n="subtitlePaletteTitle">${t("subtitlePaletteTitle")}</b><span data-i18n="subtitlePaletteInstant">${t("subtitlePaletteInstant")}</span></header>
@@ -1453,7 +1462,7 @@ async function startDirectVoice({ coldStart = false } = {}) {
       threadId: savedThreadId(),
       permissionMode,
       sdp,
-      voice: "cove",
+      voice: selectedVoice,
     });
     updateVoiceInfo(info);
   } catch (error) {
@@ -1580,6 +1589,44 @@ function syncPermissionControls() {
   $("#permission-mode-label").textContent = t(permissionLabelKeys[permissionMode]);
 }
 
+function voiceDisplayName(voice: string) {
+  return voice ? `${voice[0].toUpperCase()}${voice.slice(1)}` : voice;
+}
+
+function renderVoiceOptions(catalog: VoiceCatalog) {
+  const select = $("#voice-setting") as HTMLSelectElement;
+  const voices = catalog.voices.length ? catalog.voices : [FALLBACK_VOICE];
+  select.replaceChildren(...voices.map((voice) => {
+    const option = document.createElement("option");
+    option.value = voice;
+    option.textContent = voiceDisplayName(voice);
+    return option;
+  }));
+  select.value = voices.includes(selectedVoice)
+    ? selectedVoice
+    : voices.includes(catalog.defaultVoice) ? catalog.defaultVoice : voices[0];
+}
+
+async function loadVoiceOptions() {
+  if (voiceCatalogLoaded || !currentWindow) return;
+  const select = $("#voice-setting") as HTMLSelectElement;
+  select.disabled = true;
+  select.setAttribute("aria-busy", "true");
+  try {
+    const catalog = await invoke<VoiceCatalog>("list_codex_voices", {
+      cwd: workspace,
+      permissionMode,
+    });
+    renderVoiceOptions(catalog);
+    voiceCatalogLoaded = true;
+  } catch {
+    renderVoiceOptions({ voices: [selectedVoice], defaultVoice: selectedVoice });
+  } finally {
+    select.disabled = false;
+    select.removeAttribute("aria-busy");
+  }
+}
+
 async function openSettings() {
   if (historyIsOpen()) setHistoryOpen(false, false);
   syncPermissionControls();
@@ -1592,6 +1639,7 @@ async function openSettings() {
     settings.focus({ preventScroll: true });
     ($("#settings-body") as HTMLElement).scrollTop = 0;
   }
+  void loadVoiceOptions();
 }
 $("#settings").addEventListener("click", () => void openSettings());
 // Frameless window: custom controls replace the native titlebar.
@@ -1687,6 +1735,12 @@ $("#save-settings").addEventListener("click", async () => {
     'input[name="permission-mode"]:checked',
   )?.value as PermissionMode | undefined;
   const nextPermission = selectedPermission ?? permissionMode;
+  const nextVoice = ($("#voice-setting") as HTMLSelectElement).value || selectedVoice;
+  if (nextVoice !== selectedVoice) {
+    selectedVoice = nextVoice;
+    localStorage.setItem(VOICE_KEY, selectedVoice);
+    setLocalizedText(response, "voiceSaved", { voice: voiceDisplayName(selectedVoice) });
+  }
   if (nextWorkspace !== workspace) {
     localStorage.setItem(WORKSPACE_KEY, nextWorkspace);
     setLocalizedText(response, "workspaceSaved");

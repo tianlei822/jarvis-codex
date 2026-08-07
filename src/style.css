@@ -38,6 +38,9 @@
 .language-switch button{min-height:28px;margin:0;padding:5px 7px;border:1px solid transparent;color:#6f9fab;background:transparent;font:10px Orbitron;letter-spacing:.06em;transition:color .2s,border-color .2s,background .2s,box-shadow .2s}
 .language-switch button[aria-pressed="true"]{color:#d8f8ff;border-color:rgba(92,220,251,.62);background:rgba(39,169,201,.16);box-shadow:inset 0 0 16px rgba(41,190,226,.1)}
 .language-switch button:hover,.language-switch button:focus-visible{color:#bceffa;border-color:rgba(82,205,235,.42);outline:0}
+.voice-setting{display:grid;grid-template-columns:auto 176px;align-items:center;gap:12px;margin-bottom:8px;padding:8px 10px}
+.voice-setting>header{display:block;margin:0}.voice-setting>header b,.voice-setting>header span{display:block}.voice-setting>header span{margin-top:3px;color:#688c99;font-size:9px;letter-spacing:0}
+.voice-setting select{width:100%;min-height:30px;padding:4px 26px 4px 8px;border:1px solid rgba(58,166,195,.44);border-radius:0;color:#d8f8ff;background:#031018;font:10px Orbitron;letter-spacing:.06em;outline:0}.voice-setting select:focus-visible{border-color:#66dffc;box-shadow:0 0 12px rgba(32,199,255,.18)}.voice-setting select:disabled{opacity:.55}
 .subtitle-setting{margin-bottom:8px;padding:8px 10px}
 .subtitle-palettes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .subtitle-palettes button{min-width:0;min-height:36px;margin:0;padding:5px;display:grid;grid-template-columns:11px minmax(0,1fr);align-items:center;gap:5px;border-color:rgba(58,166,195,.28);color:#78a9b5;background:rgba(1,11,16,.46);font:9px Orbitron;letter-spacing:.03em}

@@ -46,6 +46,7 @@ struct TrayMenuItems {
     toggle: tauri::menu::MenuItem<tauri::Wry>,
     wake: tauri::menu::MenuItem<tauri::Wry>,
     stop: tauri::menu::MenuItem<tauri::Wry>,
+    more: tauri::menu::Submenu<tauri::Wry>,
     settings: tauri::menu::MenuItem<tauri::Wry>,
     quit: tauri::menu::MenuItem<tauri::Wry>,
 }
@@ -61,6 +62,7 @@ struct TrayMenuCopy {
     toggle: &'static str,
     wake: &'static str,
     stop: &'static str,
+    more: &'static str,
     settings: &'static str,
     quit: &'static str,
 }
@@ -71,6 +73,7 @@ fn tray_menu_copy(language: AppLanguage) -> TrayMenuCopy {
             toggle: "显示 / 隐藏 Jarvis",
             wake: "唤醒并开始对话",
             stop: "停止当前任务",
+            more: "更多",
             settings: "设置…",
             quit: "退出 Jarvis",
         },
@@ -78,6 +81,7 @@ fn tray_menu_copy(language: AppLanguage) -> TrayMenuCopy {
             toggle: "Show / Hide Jarvis",
             wake: "Wake and start conversation",
             stop: "Stop current task",
+            more: "More",
             settings: "Settings…",
             quit: "Quit Jarvis",
         },
@@ -109,6 +113,10 @@ fn set_app_language(language: AppLanguage, state: State<'_, AppState>) -> Result
     items
         .stop
         .set_text(copy.stop)
+        .map_err(|error| error.to_string())?;
+    items
+        .more
+        .set_text(copy.more)
         .map_err(|error| error.to_string())?;
     items
         .settings
@@ -247,6 +255,13 @@ struct DirectVoiceInfo {
     protocol: &'static str,
     thread_id: Option<String>,
     realtime_session_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceCatalog {
+    voices: Vec<String>,
+    default_voice: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -904,6 +919,20 @@ async fn terminate_runtime(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+async fn spawn_initialized_runtime(
+    app: AppHandle,
+    permission_mode: PermissionMode,
+    workspace: String,
+) -> Result<Arc<CodexRuntime>, String> {
+    let runtime = CodexRuntime::spawn(app, permission_mode, workspace).await?;
+    runtime.request("initialize", json!({
+        "clientInfo": {"name": "jarvis-codex", "title": "Jarvis Codex", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true}
+    })).await?;
+    runtime.notify("initialized", json!({})).await?;
+    Ok(runtime)
+}
+
 async fn ensure_runtime(
     app: AppHandle,
     state: &State<'_, AppState>,
@@ -920,12 +949,7 @@ async fn ensure_runtime(
         terminate_runtime(state).await?;
     }
     let profile = permission_mode.profile();
-    let runtime = CodexRuntime::spawn(app, permission_mode, cwd.clone()).await?;
-    runtime.request("initialize", json!({
-        "clientInfo": {"name": "jarvis-codex", "title": "Jarvis Codex", "version": env!("CARGO_PKG_VERSION")},
-        "capabilities": {"experimentalApi": true}
-    })).await?;
-    runtime.notify("initialized", json!({})).await?;
+    let runtime = spawn_initialized_runtime(app, permission_mode, cwd.clone()).await?;
     let thread_options = json!({
         "cwd": cwd,
         "approvalPolicy": profile.approval_policy,
@@ -976,6 +1000,65 @@ async fn start_jarvis(
 }
 
 #[tauri::command]
+async fn list_codex_voices(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cwd: String,
+    permission_mode: PermissionMode,
+) -> Result<VoiceCatalog, String> {
+    let workspace = validated_workspace(&cwd)?;
+    let existing = state.runtime.lock().await.clone();
+    let runtime = match existing {
+        Some(runtime)
+            if runtime.permission_mode == permission_mode && runtime.workspace == workspace =>
+        {
+            runtime
+        }
+        _ => spawn_initialized_runtime(app, permission_mode, workspace).await?,
+    };
+    let response = runtime
+        .request("thread/realtime/listVoices", json!({}))
+        .await?;
+    let catalog = response.get("voices").ok_or_else(|| {
+        localized_text(
+            "Codex 未返回可用音色",
+            "Codex did not return available voices",
+        )
+        .to_owned()
+    })?;
+    let mut seen = HashSet::new();
+    let mut voices = Vec::new();
+    for group in ["v1", "v2"] {
+        if let Some(entries) = catalog.get(group).and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(voice) = entry.as_str() {
+                    if seen.insert(voice.to_owned()) {
+                        voices.push(voice.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if voices.is_empty() {
+        return Err(localized_text(
+            "Codex 返回了空音色列表",
+            "Codex returned an empty voice list",
+        )
+        .to_owned());
+    }
+    let default_voice = catalog
+        .get("defaultV1")
+        .and_then(Value::as_str)
+        .filter(|voice| seen.contains(*voice))
+        .unwrap_or(&voices[0])
+        .to_owned();
+    Ok(VoiceCatalog {
+        voices,
+        default_voice,
+    })
+}
+
+#[tauri::command]
 async fn start_codex_voice(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1013,14 +1096,8 @@ async fn start_codex_voice(
         "prompt": "Speak naturally and briefly. Do not say generic waiting or checking filler such as 'wait', 'checking', '稍等', or '我看看'. When delegating to Codex, give at most one concrete acknowledgement, then stay silent until Codex provides real progress or a final answer. Never imply completion before receiving the Codex result.",
         "transport": {"type": "webrtc", "sdp": sdp}
     });
-    if let Some(voice) = voice {
-        const SUPPORTED: &[&str] = &[
-            "alloy", "arbor", "ash", "ballad", "breeze", "cedar", "coral", "cove", "echo", "ember",
-            "juniper", "maple", "marin", "sage", "shimmer", "sol", "spruce", "vale", "verse",
-        ];
-        if SUPPORTED.contains(&voice.as_str()) {
-            params["voice"] = Value::String(voice);
-        }
+    if let Some(voice) = voice.filter(|value| !value.trim().is_empty()) {
+        params["voice"] = Value::String(voice);
     }
     if let Err(error) = runtime.request("thread/realtime/start", params).await {
         *runtime.voice_phase.write().await = "error".to_owned();
@@ -1232,6 +1309,7 @@ pub fn run() {
             startup_is_background,
             request_microphone_permission,
             start_jarvis,
+            list_codex_voices,
             start_codex_voice,
             stop_codex_voice,
             append_codex_voice_text,
@@ -1246,7 +1324,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             use tauri::{
-                menu::{Menu, MenuItem, PredefinedMenuItem},
+                menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
                 tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
             };
             use tauri_plugin_autostart::MacosLauncher;
@@ -1291,22 +1369,19 @@ pub fn run() {
                 MenuItem::with_id(app, "tray-settings", "设置…", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "tray-quit", "退出 Jarvis", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(
+            let more_menu = Submenu::with_items(
                 app,
-                &[
-                    &toggle_item,
-                    &wake_item,
-                    &stop_item,
-                    &settings_item,
-                    &separator,
-                    &quit_item,
-                ],
+                "更多",
+                true,
+                &[&toggle_item, &settings_item, &separator, &quit_item],
             )?;
+            let tray_menu = Menu::with_items(app, &[&wake_item, &stop_item, &more_menu])?;
             if let Ok(mut menu_items) = app.state::<AppState>().tray_menu_items.lock() {
                 *menu_items = Some(TrayMenuItems {
                     toggle: toggle_item.clone(),
                     wake: wake_item.clone(),
                     stop: stop_item.clone(),
+                    more: more_menu.clone(),
                     settings: settings_item.clone(),
                     quit: quit_item.clone(),
                 });
