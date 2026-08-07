@@ -187,6 +187,17 @@ fn raise_jarvis_window(app: &AppHandle) {
     });
 }
 
+fn toggle_jarvis_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+    } else {
+        raise_jarvis_window(app);
+    }
+}
+
 impl CodexRuntime {
     async fn spawn(
         app: AppHandle,
@@ -1060,7 +1071,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             use tauri::{
-                menu::{Menu, MenuItem},
+                menu::{Menu, MenuItem, PredefinedMenuItem},
                 tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
             };
             use tauri_plugin_autostart::MacosLauncher;
@@ -1076,10 +1087,31 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let show_item = MenuItem::with_id(app, "tray-show", "显示 Jarvis", true, None::<&str>)?;
+            let toggle_item =
+                MenuItem::with_id(app, "tray-toggle", "显示 / 隐藏 Jarvis", true, None::<&str>)?;
+            let wake_item =
+                MenuItem::with_id(app, "tray-wake", "唤醒并开始对话", true, None::<&str>)?;
+            let stop_item =
+                MenuItem::with_id(app, "tray-stop", "停止当前任务", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "tray-settings", "设置…", true, None::<&str>)?;
+            let separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "tray-quit", "退出 Jarvis", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-            let mut tray_builder = TrayIconBuilder::new()
+            let tray_menu = Menu::with_items(
+                app,
+                &[
+                    &toggle_item,
+                    &wake_item,
+                    &stop_item,
+                    &settings_item,
+                    &separator,
+                    &quit_item,
+                ],
+            )?;
+            let tray_icon = tauri::include_image!("./icons/tray-template.png");
+            let tray_builder = TrayIconBuilder::new()
+                .icon(tray_icon)
+                .icon_as_template(true)
                 .menu(&tray_menu)
                 .tooltip("Jarvis Codex")
                 .show_menu_on_left_click(false)
@@ -1096,7 +1128,18 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "tray-show" => raise_jarvis_window(app),
+                    "tray-toggle" => toggle_jarvis_window(app),
+                    "tray-wake" => {
+                        raise_jarvis_window(app);
+                        let _ = app.emit("jarvis-tray-wake", ());
+                    }
+                    "tray-stop" => {
+                        let _ = app.emit("jarvis-tray-stop", ());
+                    }
+                    "tray-settings" => {
+                        raise_jarvis_window(app);
+                        let _ = app.emit("jarvis-tray-settings", ());
+                    }
                     "tray-quit" => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -1108,9 +1151,6 @@ pub fn run() {
                     }
                     _ => {}
                 });
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
             let _tray = tray_builder.build(app)?;
 
             if let Some(window) = app.get_webview_window("main") {

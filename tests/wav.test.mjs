@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const frontend = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+const styles = await readFile(new URL("../src/style.css", import.meta.url), "utf8");
 const backend = await readFile(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
 const wakeHelper = await readFile(
   new URL("../src-tauri/wake-helper/JarvisWakeListener.swift", import.meta.url),
@@ -15,6 +16,13 @@ const entitlements = await readFile(
 const helperEntitlements = await readFile(
   new URL("../src-tauri/wake-helper/Entitlements.plist", import.meta.url),
   "utf8",
+);
+const infoPlist = await readFile(
+  new URL("../src-tauri/Info.plist", import.meta.url),
+  "utf8",
+);
+const trayIcon = await readFile(
+  new URL("../src-tauri/icons/tray-template.png", import.meta.url),
 );
 
 test("Voice uses Codex app-server V3 WebRTC directly", () => {
@@ -46,6 +54,14 @@ test("wake phrase opens the same direct Voice path", () => {
   assert.match(wakeHelper, /"--test-wake"/);
 });
 
+test("login autostart stays disabled until the user opts in", () => {
+  assert.match(frontend, /const AUTOSTART_POLICY_KEY = "jarvis\.autostartPolicy:v1"/);
+  assert.match(frontend, /localStorage\.getItem\(AUTOSTART_POLICY_KEY\) === null/);
+  assert.match(frontend, /invoke\("set_autostart", \{ enabled: false \}\)/);
+  assert.match(frontend, /localStorage\.setItem\(AUTOSTART_POLICY_KEY, "manual"\)/);
+  assert.doesNotMatch(frontend, /invoke\("set_autostart", \{ enabled: true \}\)/);
+});
+
 test("STOP suppresses transcript-tail handoffs and interrupts late turns", () => {
   assert.match(backend, /"flushTranscriptTailOnSessionEnd":\s*false/);
   assert.match(backend, /for _ in 0\.\.6/);
@@ -73,6 +89,72 @@ test("user can create a fresh Codex thread without deleting history", () => {
   assert.match(frontend, /原线程仍保留在 Codex 历史记录中/);
 });
 
+test("conversation history streams into a scrollable holographic HUD", () => {
+  assert.match(frontend, /id="history-trigger"[^>]*aria-controls="history-hud"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(frontend, /id="history-toggle"/);
+  assert.match(frontend, /id="history-backdrop"[^>]*aria-hidden="true"/);
+  assert.match(frontend, /id="history-hud"[^>]*role="dialog"[^>]*aria-modal="true"/);
+  assert.match(frontend, /id="history-scroll"[^>]*role="log"/);
+  assert.match(frontend, /function appendHistoryEntry/);
+  assert.match(frontend, /function updateLiveHistory/);
+  assert.match(frontend, /historyScroll\.scrollHeight - historyScroll\.scrollTop/);
+  assert.match(frontend, /historyScroll\.scrollTo\(/);
+  assert.match(frontend, /event\.key === "Escape"/);
+  assert.match(frontend, /event\.key === "Tab"/);
+  assert.match(frontend, /historyTrigger\.addEventListener\("click"/);
+  assert.match(frontend, /historyBackdrop\.addEventListener\("click"/);
+  assert.match(frontend, /const LYRIC_MAX_LINES = 5/);
+  assert.match(frontend, /function syncLyricAges/);
+  assert.match(frontend, /function settleLiveLyric/);
+  assert.match(frontend, /function finalizeAgentLyric/);
+  assert.match(frontend, /finalizeAgentLyric\(agentMessageBuffer\)/);
+  assert.match(frontend, /finalizeAgentLyric\(text\)/);
+  assert.doesNotMatch(frontend, /function ageLyrics/);
+  assert.match(styles, /\.history-trigger\{[^}]*cursor:pointer/);
+  assert.match(styles, /\.history-trigger\{[^}]*left:50%;bottom:96px/);
+  assert.match(styles, /\.history-trigger\{[^}]*background:none;[^}]*border:0/);
+  assert.match(styles, /\.lyric-line\[data-age="0"\]\{[^}]*opacity:1/);
+  assert.match(styles, /\.lyric-line\[data-age="4"\]\{[^}]*opacity:\.18/);
+  assert.match(styles, /\.shell\.history-open \.history-hud/);
+  assert.match(styles, /\.history-hud\{[^}]*backdrop-filter:blur/);
+  assert.match(styles, /\.history-backdrop\{[^}]*backdrop-filter:blur/);
+  assert.match(styles, /\.history-hud\{[^}]*left:50%/);
+});
+
+test("settings keep actions visible while long content scrolls independently", () => {
+  assert.match(frontend, /id="settings-dialog" class="settings-dialog"/);
+  assert.match(frontend, /id="settings-body" class="settings-body"/);
+  assert.match(frontend, /<footer class="settings-actions">/);
+  assert.match(styles, /\.settings-dialog\[open\]\{[^}]*grid-template-rows:auto minmax\(0,1fr\) auto/);
+  assert.match(styles, /\.settings-body\{[^}]*overflow-y:auto/);
+  assert.match(styles, /\.settings-actions\{[^}]*flex-shrink:0/);
+});
+
+test("frameless window exposes reachable drag surfaces", () => {
+  assert.match(frontend, /id="window-drag-handle" class="window-drag-handle"/);
+  assert.match(frontend, /id="jarvis-character"[^>]*draggable="false"/);
+  assert.match(frontend, /closest\("\.window-drag-handle, \.character-rig"\)/);
+  assert.match(frontend, /event\.preventDefault\(\);\s*void currentWindow\.startDragging\(\)/);
+  assert.match(styles, /\.window-drag-handle\{[^}]*pointer-events:auto/);
+  assert.match(styles, /\.character-rig,.window-drag-handle\{[^}]*cursor:grab/);
+});
+
+test("macOS runs without a Dock icon and exposes tray quick commands", () => {
+  assert.match(infoPlist, /<key>LSUIElement<\/key>\s*<true\/>/);
+  assert.match(backend, /ActivationPolicy::Accessory/);
+  for (const command of ["toggle", "wake", "stop", "settings", "quit"]) {
+    assert.match(backend, new RegExp(`"tray-${command}"`));
+  }
+  assert.match(backend, /emit\("jarvis-tray-wake"/);
+  assert.match(backend, /emit\("jarvis-tray-stop"/);
+  assert.match(backend, /emit\("jarvis-tray-settings"/);
+  assert.match(frontend, /listen\("jarvis-tray-wake"/);
+  assert.match(frontend, /listen\("jarvis-tray-stop"/);
+  assert.match(frontend, /listen\("jarvis-tray-settings"/);
+  assert.match(frontend, /async function stopAllActivity/);
+  assert.match(frontend, /async function openSettings/);
+});
+
 test("permission profiles are persisted and mapped by the trusted backend", () => {
   assert.match(frontend, /jarvis\.permissionMode/);
   assert.match(frontend, /type PermissionMode = "safe" \| "auto" \| "full"/);
@@ -96,6 +178,15 @@ test("wake activates the macOS app before focusing the Jarvis window", () => {
 test("a hidden Jarvis window reopens from the macOS Dock", () => {
   assert.match(backend, /RunEvent::Reopen/);
   assert.match(backend, /raise_jarvis_window\(app_handle\)/);
+});
+
+test("the macOS status item uses a dedicated template icon", () => {
+  assert.match(backend, /tauri::include_image!\("\.\/icons\/tray-template\.png"\)/);
+  assert.match(backend, /icon_as_template\(true\)/);
+  assert.doesNotMatch(backend, /default_window_icon\(\)/);
+  assert.equal(trayIcon.readUInt32BE(16), 36);
+  assert.equal(trayIcon.readUInt32BE(20), 36);
+  assert.equal(trayIcon[25], 6);
 });
 
 test("Codex failures leave the working state and surface the error", () => {

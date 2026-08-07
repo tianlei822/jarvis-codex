@@ -40,6 +40,7 @@ const WORKSPACE_KEY = "jarvis.workspace";
 const THREAD_KEY_PREFIX = "jarvis.threadId:";
 const PERMISSION_KEY = "jarvis.permissionMode";
 const AUTOSTART_KEY = "jarvis.autostart";
+const AUTOSTART_POLICY_KEY = "jarvis.autostartPolicy:v1";
 const permissionLabels: Record<PermissionMode, string> = {
   safe: "安全模式 · 需要时确认",
   auto: "自动办公 · 当前目录自主执行",
@@ -63,6 +64,7 @@ let remoteAnalyser: AnalyserNode | null = null;
 let userTranscriptBuffer = "";
 let assistantTranscriptBuffer = "";
 let agentMessageBuffer = "";
+let finalizedAgentMessage = "";
 let voiceStartInFlight = false;
 let recoverableColdStartError = false;
 const voiceAudio = new Audio();
@@ -89,6 +91,7 @@ if (currentWindow) {
 document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
 <main class="shell" data-mode="booting">
   <canvas id="particle-field" width="1440" height="900" aria-hidden="true"></canvas>
+  <div id="window-drag-handle" class="window-drag-handle" aria-hidden="true"><i></i></div>
   <header class="topbar hud-panel">
     <div class="brand"><i></i><strong>JARVIS</strong><span></span><em>CODEX VOICE SYSTEM</em></div>
     <div class="status"><i></i><b id="mode-label">INITIALIZING</b></div>
@@ -105,14 +108,19 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <div class="character-rig">
         <div class="assembly-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="armor-shards" aria-hidden="true"></div>
-        <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" alt="Jarvis holographic helmet">
+        <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" alt="Jarvis holographic helmet" draggable="false">
         <div class="helmet-scan"></div>
         <div class="assembly-flash" aria-hidden="true"></div>
       </div>
       <canvas id="wave" width="900" height="120"></canvas>
     </div>
     <div class="identity"><span>JARVIS CORE</span><b id="identity-state">SYSTEM BOOT</b></div>
-    <div class="lyrics" id="lyrics" aria-live="polite"></div>
+    <button id="history-trigger" class="history-trigger" aria-label="查看完整聊天记录" aria-controls="history-hud" aria-expanded="false">
+      <span class="history-trigger-label"><i></i>LIVE TRANSCRIPT</span>
+      <span class="lyrics" id="lyrics" aria-live="polite"></span>
+      <span class="history-trigger-hint">点击查看完整记录 ↗</span>
+      <b id="history-unseen" hidden>0</b>
+    </button>
   </section>
   <aside class="workers">
     <article class="worker active" data-role="orchestrator"><span>›_</span><div><b>Codex</b><small>Connecting</small></div><i></i></article>
@@ -124,6 +132,21 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <b>YOU</b><p id="user-transcript">“嗨，Jarvis”</p>
     <b class="jarvis">JARVIS</b><p id="assistant-transcript">正在连接 Codex 原生任务线程…</p>
   </section>
+  <div id="history-backdrop" class="history-backdrop" aria-hidden="true"></div>
+  <aside id="history-hud" class="history-hud" role="dialog" aria-modal="true" aria-labelledby="history-title" aria-hidden="true" inert>
+    <div class="history-hud-grid" aria-hidden="true"></div>
+    <header class="history-header">
+      <div><span>JARVIS // CONVERSATION LOG</span><h2 id="history-title">聊天历史</h2></div>
+      <i><span></span>LIVE</i>
+      <button id="history-close" aria-label="关闭对话记录" title="关闭">×</button>
+    </header>
+    <div id="history-scroll" class="history-scroll" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
+      <div id="history-list" class="history-list"></div>
+      <p id="history-empty" class="history-empty">尚未建立会话记录<br><span>AWAITING VOICE OR TEXT INPUT</span></p>
+    </div>
+    <button id="history-jump" class="history-jump" hidden><span id="history-jump-copy">查看最新消息</span><b>↓</b></button>
+    <footer class="history-footer"><span id="history-follow-state">AUTO FOLLOW</span><i></i><span>SCROLL // REVIEW</span></footer>
+  </aside>
   <footer class="controls">
     <button id="mic" class="control mic"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8.25" y="3" width="7.5" height="11.5" rx="3.75"></rect><path d="M5.5 11.25v.75a6.5 6.5 0 0 0 13 0v-.75M12 18.5V22M8.75 22h6.5"></path></svg></span><b>CODEX VOICE</b><small>V3 WEBRTC · DIRECT</small></button>
     <form id="command-form" class="command"><input id="command-input" aria-label="文字指令" placeholder="Voice 不可用时，发送本地 Codex 文字任务…" autocomplete="off"><button>EXECUTE</button></form>
@@ -131,7 +154,34 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   </footer>
   <div id="degraded-banner" class="degraded-banner" hidden><b>JARVIS NEEDS PERMISSION</b><span id="degraded-copy">首次使用请允许麦克风和语音识别。</span></div>
   <dialog id="approval"><h2>高风险操作确认</h2><p id="approval-copy">Codex 请求执行需要确认的动作。</p><div><button id="deny">拒绝</button><button id="approve">允许一次</button></div></dialog>
-  <dialog id="settings-dialog"><h2>JARVIS SYSTEM</h2><dl><dt>Wake phrase</dt><dd>嗨 Jarvis / Hey Jarvis</dd><dt>Wake listener</dt><dd id="wake-auth">检测中</dd><dt>Codex thread</dt><dd id="thread-id">—</dd><dt>Workspace</dt><dd id="workspace">—</dd><dt>Permission</dt><dd id="permission-mode-label">—</dd><dt>Voice kernel</dt><dd id="voice-auth">检测中</dd></dl><label class="workspace-setting">工作目录<input id="workspace-setting" autocomplete="off" spellcheck="false"></label><label class="autostart-setting"><input type="checkbox" id="autostart-setting"><span>登录后自动启动 Jarvis（后台监听唤醒词）</span></label><fieldset class="permission-setting"><legend>Codex 操作权限</legend><label><input type="radio" name="permission-mode" value="safe"><span><b>安全模式</b><small>超出当前目录或高风险操作时询问</small></span></label><label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b>自动办公</b><small>当前目录内自主执行，越界操作直接阻止</small></span><em>推荐</em></label><label class="danger"><input type="radio" name="permission-mode" value="full"><span><b>完全访问</b><small>不限制目录且不询问，请谨慎使用</small></span></label></fieldset><p>权限切换会停止当前任务并重建 Codex 运行时，但会继续使用当前工作目录保存的 thread。“完全访问”仅对本次运行生效，重启 Jarvis 后自动回落为“自动办公”，避免全权限被静默继承。</p><p>修改工作目录后，下次重启 Jarvis 生效。每个工作目录会续接自己的 Codex thread。</p><p>“新开线程”会结束当前任务并创建一个全新的 Codex thread；原线程仍保留在 Codex 历史记录中。</p><p>唤醒词在本机识别；Jarvis 页面通过 Codex app-server V3 WebRTC 进入官方 Voice 线程。认证复用本机 Codex 登录，不读取凭据、不模拟点击，也不建立第二套 GPT-Live。</p><div class="settings-actions"><button id="new-thread" class="new-thread">＋ 新开线程</button><span></span><button id="save-settings">保存</button><button id="close-settings">关闭</button></div></dialog>
+  <dialog id="settings-dialog" class="settings-dialog">
+    <header class="settings-header">
+      <div><span>JARVIS // CORE CONFIGURATION</span><h2>系统设置</h2></div>
+      <small>唤醒词：嗨 Jarvis / Hey Jarvis</small>
+    </header>
+    <div id="settings-body" class="settings-body">
+      <dl class="settings-status">
+        <div><dt>唤醒监听</dt><dd id="wake-auth">检测中</dd></div>
+        <div><dt>语音核心</dt><dd id="voice-auth">检测中</dd></div>
+        <div><dt>权限模式</dt><dd id="permission-mode-label">—</dd></div>
+        <div><dt>当前线程</dt><dd id="thread-id">—</dd></div>
+        <div class="wide"><dt>工作目录</dt><dd id="workspace">—</dd></div>
+      </dl>
+      <section class="settings-section">
+        <header><b>WORKSPACE</b><span>重启后生效</span></header>
+        <label class="workspace-setting">工作目录<input id="workspace-setting" autocomplete="off" spellcheck="false"></label>
+      </section>
+      <fieldset class="permission-setting">
+        <legend>Codex 操作权限</legend>
+        <label><input type="radio" name="permission-mode" value="safe"><span><b>安全模式</b><small>越界或高风险操作时询问</small></span></label>
+        <label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b>自动办公</b><small>当前目录内自主执行，越界直接阻止</small></span><em>推荐</em></label>
+        <label class="danger"><input type="radio" name="permission-mode" value="full"><span><b>完全访问</b><small>本次运行不限制目录且不询问</small></span></label>
+      </fieldset>
+      <label class="autostart-setting"><input type="checkbox" id="autostart-setting"><span><b>登录后自动启动</b><small>保持关闭即可仅手动唤醒</small></span></label>
+      <p class="settings-note">工作目录修改后重启生效；完全访问在重启后回落为自动办公。新开线程会结束当前任务，原线程仍保留在 Codex 历史记录中。</p>
+    </div>
+    <footer class="settings-actions"><button id="new-thread" class="new-thread">＋ 新开线程</button><span></span><button id="close-settings">取消</button><button id="save-settings" class="primary">保存设置</button></footer>
+  </dialog>
 </main>`;
 
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector)!;
@@ -147,6 +197,17 @@ const hoverControls = $<HTMLElement>(".controls");
 const settingsButton = $<HTMLButtonElement>("#settings");
 const windowControls = $<HTMLElement>(".window-controls");
 const lyricsElement = $<HTMLElement>("#lyrics");
+const historyTrigger = $<HTMLButtonElement>("#history-trigger");
+const historyBackdrop = $<HTMLDivElement>("#history-backdrop");
+const historyHud = $<HTMLElement>("#history-hud");
+const historyClose = $<HTMLButtonElement>("#history-close");
+const historyScroll = $<HTMLElement>("#history-scroll");
+const historyList = $<HTMLElement>("#history-list");
+const historyEmpty = $<HTMLElement>("#history-empty");
+const historyUnseen = $<HTMLElement>("#history-unseen");
+const historyJump = $<HTMLButtonElement>("#history-jump");
+const historyJumpCopy = $<HTMLElement>("#history-jump-copy");
+const historyFollowState = $<HTMLElement>("#history-follow-state");
 let controlsHideTimer: number | undefined;
 let characterActionTimer: number | undefined;
 let quitArmed = false;
@@ -166,25 +227,172 @@ function scheduleControlsHide() {
   }, 1500);
 }
 
-// Karaoke-style chat history under the character: the newest line is bright
-// and full-size; each newer line ages the previous ones until they fade out.
+// The floating lyrics are the glanceable surface. The history HUD mirrors the
+// same stream without discarding older entries, including live deltas.
 type LyricRole = "user" | "jarvis" | "system";
-const LYRIC_MAX_AGE = 4;
+const LYRIC_MAX_LINES = 5;
+const HISTORY_MAX_ENTRIES = 160;
 let liveLyric: HTMLElement | null = null;
+let liveHistoryEntry: HTMLElement | null = null;
+let historyPinnedToBottom = true;
+let unseenHistoryEntries = 0;
 
-function ageLyrics() {
-  for (const line of Array.from(lyricsElement.children) as HTMLElement[]) {
-    const age = Number(line.dataset.age ?? "0") + 1;
-    line.dataset.age = String(age);
-    if (age > LYRIC_MAX_AGE) line.remove();
+const historyRoleLabels: Record<LyricRole, string> = {
+  user: "YOU",
+  jarvis: "JARVIS",
+  system: "SYSTEM",
+};
+
+function historyIsOpen() {
+  return shell.classList.contains("history-open");
+}
+
+function historyAtBottom() {
+  return historyScroll.scrollHeight - historyScroll.scrollTop - historyScroll.clientHeight < 36;
+}
+
+function updateHistoryIndicators() {
+  const hasUnseen = unseenHistoryEntries > 0;
+  const count = unseenHistoryEntries > 99 ? "99+" : String(unseenHistoryEntries);
+  historyUnseen.hidden = !hasUnseen;
+  historyUnseen.textContent = count;
+  historyTrigger.dataset.unseen = hasUnseen ? count : "";
+  historyTrigger.setAttribute(
+    "aria-label",
+    hasUnseen ? `查看完整聊天记录，${count} 条新消息` : "查看完整聊天记录",
+  );
+  historyJump.hidden = !hasUnseen || !historyIsOpen();
+  historyJumpCopy.textContent = `${count} 条新消息`;
+  historyFollowState.textContent = historyPinnedToBottom ? "AUTO FOLLOW" : "POSITION HELD";
+}
+
+function scrollToHistoryEnd(behavior: ScrollBehavior = "auto", force = false) {
+  if (!force && (!historyPinnedToBottom || !historyIsOpen())) return;
+  requestAnimationFrame(() => {
+    historyScroll.scrollTo({ top: historyScroll.scrollHeight, behavior });
+  });
+}
+
+function settleLiveHistory() {
+  if (!liveHistoryEntry) return;
+  delete liveHistoryEntry.dataset.live;
+  liveHistoryEntry = null;
+}
+
+function appendHistoryEntry(role: LyricRole, text: string, live = false) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  settleLiveHistory();
+  historyEmpty.hidden = true;
+  const entry = document.createElement("article");
+  entry.className = "history-entry";
+  entry.dataset.role = role;
+  if (live) entry.dataset.live = "true";
+
+  const meta = document.createElement("header");
+  const label = document.createElement("b");
+  label.textContent = historyRoleLabels[role];
+  const timestamp = document.createElement("time");
+  timestamp.dateTime = new Date().toISOString();
+  timestamp.textContent = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  meta.append(label, timestamp);
+
+  const body = document.createElement("p");
+  body.textContent = trimmed;
+  entry.append(meta, body);
+  historyList.append(entry);
+  while (historyList.childElementCount > HISTORY_MAX_ENTRIES) {
+    historyList.firstElementChild?.remove();
+  }
+  liveHistoryEntry = live ? entry : null;
+
+  if (historyIsOpen() && historyPinnedToBottom) {
+    scrollToHistoryEnd("smooth");
+  } else {
+    unseenHistoryEntries += 1;
+    updateHistoryIndicators();
+  }
+}
+
+function updateLiveHistory(role: LyricRole, text: string) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  if (liveHistoryEntry?.dataset.role !== role) {
+    appendHistoryEntry(role, trimmed, true);
+    return;
+  }
+  const body = liveHistoryEntry.querySelector("p");
+  if (body) body.textContent = trimmed;
+  scrollToHistoryEnd();
+}
+
+function finalizeLiveHistory(role: LyricRole, text: string) {
+  const trimmed = text.trim();
+  if (liveHistoryEntry?.dataset.role === role) {
+    const body = liveHistoryEntry.querySelector("p");
+    if (trimmed && body) body.textContent = trimmed;
+    settleLiveHistory();
+    scrollToHistoryEnd();
+  } else if (trimmed) {
+    appendHistoryEntry(role, trimmed);
+  }
+}
+
+function clearConversationHistory() {
+  liveLyric = null;
+  liveHistoryEntry = null;
+  historyPinnedToBottom = true;
+  unseenHistoryEntries = 0;
+  lyricsElement.replaceChildren();
+  historyList.replaceChildren();
+  historyEmpty.hidden = false;
+  updateHistoryIndicators();
+}
+
+function setHistoryOpen(open: boolean, focus = true) {
+  shell.classList.toggle("history-open", open);
+  historyTrigger.setAttribute("aria-expanded", String(open));
+  historyHud.setAttribute("aria-hidden", String(!open));
+  historyHud.inert = !open;
+  if (open) {
+    historyPinnedToBottom = true;
+    unseenHistoryEntries = 0;
+    updateHistoryIndicators();
+    scrollToHistoryEnd("smooth", true);
+    if (focus) historyScroll.focus({ preventScroll: true });
+  }
+}
+
+function historyFocusableElements() {
+  return [historyClose, historyScroll, historyJump].filter((element) => !element.hidden);
+}
+
+function settleLiveLyric() {
+  if (!liveLyric) return;
+  liveLyric.classList.remove("live");
+  liveLyric = null;
+}
+
+function syncLyricAges() {
+  const lines = Array.from(lyricsElement.children) as HTMLElement[];
+  while (lines.length > LYRIC_MAX_LINES) lines.shift()?.remove();
+  const visibleLines = Array.from(lyricsElement.children) as HTMLElement[];
+  const newestIndex = visibleLines.length - 1;
+  for (const [index, line] of visibleLines.entries()) {
+    line.dataset.age = String(newestIndex - index);
   }
 }
 
 function pushLyric(role: LyricRole, text: string, live = false) {
   const trimmed = text.trim();
   if (!trimmed) return;
-  ageLyrics();
-  const line = document.createElement("p");
+  settleLiveLyric();
+  const line = document.createElement("span");
   line.className = "lyric-line";
   line.dataset.role = role;
   line.dataset.age = "0";
@@ -192,27 +400,96 @@ function pushLyric(role: LyricRole, text: string, live = false) {
   if (live) line.classList.add("live");
   lyricsElement.append(line);
   liveLyric = live ? line : null;
+  syncLyricAges();
+  appendHistoryEntry(role, trimmed, live);
 }
 
 function updateLiveLyric(role: LyricRole, text: string) {
-  if (liveLyric?.dataset.role === role) liveLyric.textContent = text.trim();
-  else pushLyric(role, text, true);
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  if (liveLyric?.dataset.role === role) liveLyric.textContent = trimmed;
+  else {
+    settleLiveLyric();
+    const line = document.createElement("span");
+    line.className = "lyric-line live";
+    line.dataset.role = role;
+    line.dataset.age = "0";
+    line.textContent = trimmed;
+    lyricsElement.append(line);
+    liveLyric = line;
+  }
+  syncLyricAges();
+  updateLiveHistory(role, trimmed);
 }
 
 function finalizeLiveLyric(role: LyricRole, text: string) {
+  const trimmed = text.trim();
   if (liveLyric?.dataset.role === role) {
-    if (text.trim()) liveLyric.textContent = text.trim();
-    liveLyric.classList.remove("live");
-    liveLyric = null;
-  } else {
-    pushLyric(role, text);
+    if (trimmed) liveLyric.textContent = trimmed;
+    settleLiveLyric();
+  } else if (trimmed) {
+    settleLiveLyric();
+    const line = document.createElement("span");
+    line.className = "lyric-line";
+    line.dataset.role = role;
+    line.dataset.age = "0";
+    line.textContent = trimmed;
+    lyricsElement.append(line);
   }
+  syncLyricAges();
+  finalizeLiveHistory(role, trimmed);
 }
 
 function dropLiveCaret() {
-  liveLyric?.classList.remove("live");
-  liveLyric = null;
+  settleLiveLyric();
+  settleLiveHistory();
 }
+
+function finalizeAgentLyric(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed === finalizedAgentMessage) return;
+  finalizedAgentMessage = trimmed;
+  finalizeLiveLyric("jarvis", trimmed);
+}
+
+historyTrigger.addEventListener("click", () => setHistoryOpen(true));
+historyClose.addEventListener("click", () => {
+  setHistoryOpen(false, false);
+  historyTrigger.focus();
+});
+historyBackdrop.addEventListener("click", () => {
+  setHistoryOpen(false, false);
+  historyTrigger.focus();
+});
+historyJump.addEventListener("click", () => {
+  historyPinnedToBottom = true;
+  unseenHistoryEntries = 0;
+  updateHistoryIndicators();
+  scrollToHistoryEnd("smooth", true);
+});
+historyScroll.addEventListener("scroll", () => {
+  historyPinnedToBottom = historyAtBottom();
+  if (historyPinnedToBottom && unseenHistoryEntries > 0) unseenHistoryEntries = 0;
+  updateHistoryIndicators();
+}, { passive: true });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Tab" && historyIsOpen()) {
+    const focusable = historyFocusableElements();
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+  if (event.key === "Escape" && historyIsOpen() && !settings.open && !approval.open) {
+    setHistoryOpen(false, false);
+    historyTrigger.focus();
+  }
+});
 
 type CharacterAction = "acknowledge" | "approval" | "complete" | "error";
 
@@ -770,6 +1047,7 @@ async function handle(message: Message) {
   } else if (method === "turn/started") {
     if (state.manualStop) return;
     agentMessageBuffer = "";
+    finalizedAgentMessage = "";
     state.agentWorking = true;
     setMode("working"); setWorker("orchestrator", "Codex working");
   } else if (method === "item/agentMessage/delta") {
@@ -783,6 +1061,8 @@ async function handle(message: Message) {
       return;
     }
     state.agentWorking = false;
+    finalizeAgentLyric(agentMessageBuffer);
+    agentMessageBuffer = "";
     dropLiveCaret();
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
@@ -798,7 +1078,8 @@ async function handle(message: Message) {
     if (params?.item?.type === "agentMessage") {
       const text = typeof params.item.text === "string" ? params.item.text : agentMessageBuffer;
       if (text) response.textContent = text;
-      finalizeLiveLyric("jarvis", text);
+      finalizeAgentLyric(text);
+      agentMessageBuffer = "";
     }
   }
 }
@@ -958,6 +1239,9 @@ async function stopDirectVoice() {
 
 if (currentWindow) {
   await listen<Message>("codex-event", ({ payload }) => void handle(payload));
+  await listen("jarvis-tray-wake", () => void startDirectVoice());
+  await listen("jarvis-tray-stop", () => void stopAllActivity());
+  await listen("jarvis-tray-settings", () => void openSettings());
   await listen<WakeStatus>("jarvis-wake-status", ({ payload }) => {
     state.wake = payload;
     $("#wake-auth").textContent = payload.ready
@@ -1031,7 +1315,7 @@ mic.addEventListener("click", () => {
   if (state.directVoice?.voiceActive || peer) void stopDirectVoice();
   else void startDirectVoice();
 });
-$("#stop").addEventListener("click", async () => {
+async function stopAllActivity() {
   triggerCharacterAction("error", 700);
   state.manualStop = true; setMode("stopped");
   state.agentWorking = false;
@@ -1040,9 +1324,10 @@ $("#stop").addEventListener("click", async () => {
   if (state.directVoice?.voiceActive || peer) {
     try { await stopDirectVoice(); } catch { /* task interruption still continues */ }
   }
-  await invoke("stop_all");
+  try { await invoke("stop_all"); } catch { /* there may be no active runtime */ }
   await armWakeListener();
-});
+}
+$("#stop").addEventListener("click", () => void stopAllActivity());
 function syncPermissionControls() {
   const input = document.querySelector<HTMLInputElement>(
     `input[name="permission-mode"][value="${permissionMode}"]`,
@@ -1051,14 +1336,16 @@ function syncPermissionControls() {
   $("#permission-mode-label").textContent = permissionLabels[permissionMode];
 }
 
-$("#settings").addEventListener("click", async () => {
+async function openSettings() {
+  if (historyIsOpen()) setHistoryOpen(false, false);
   syncPermissionControls();
   if (currentWindow) {
     try { ($("#autostart-setting") as HTMLInputElement).checked = await invoke<boolean>("autostart_enabled"); }
     catch { /* autostart plugin unavailable */ }
   }
-  settings.showModal();
-});
+  if (!settings.open) settings.showModal();
+}
+$("#settings").addEventListener("click", () => void openSettings());
 // Frameless window: custom controls replace the native titlebar.
 $("#win-minimize").addEventListener("click", () => void currentWindow?.minimize());
 $("#win-hide").addEventListener("click", () => void currentWindow?.hide());
@@ -1091,12 +1378,13 @@ quitButton.addEventListener("click", async () => {
     disarmQuit();
   }
 });
-// Dragging starts from the non-interactive topbar zones (brand and status),
-// which only capture the pointer while the HUD overlay is visible.
+// Keep drag surfaces reachable while the frameless HUD chrome is hidden.
 shell.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !currentWindow) return;
   const target = event.target as Element | null;
-  if (target?.closest(".brand, .status")) void currentWindow.startDragging();
+  if (!target?.closest(".window-drag-handle, .character-rig")) return;
+  event.preventDefault();
+  void currentWindow.startDragging();
 });
 $("#close-settings").addEventListener("click", () => settings.close());
 $("#new-thread").addEventListener("click", async () => {
@@ -1124,8 +1412,8 @@ $("#new-thread").addEventListener("click", async () => {
     userTranscriptBuffer = "";
     assistantTranscriptBuffer = "";
     agentMessageBuffer = "";
-    liveLyric = null;
-    lyricsElement.replaceChildren();
+    finalizedAgentMessage = "";
+    clearConversationHistory();
     transcript.textContent = "“新开线程”";
     response.textContent = "新的 Codex thread 已创建。下一次唤醒和文字任务都会进入这个线程。";
     pushLyric("system", "新线程已创建");
@@ -1204,11 +1492,14 @@ if (currentWindow) {
     syncPermissionControls();
     setWorker("orchestrator", "Wake word starting");
     setMode("ready");
-    // First run: opt the user into login autostart once, then leave it under
-    // their control in settings.
-    if (localStorage.getItem(AUTOSTART_KEY) === null) {
-      try { await invoke("set_autostart", { enabled: true }); } catch { /* LaunchAgent unavailable */ }
-      localStorage.setItem(AUTOSTART_KEY, "on");
+    // Apply the manual-start default once, including upgrades that may have
+    // inherited the previous automatic opt-in. Settings remain user-controlled.
+    if (localStorage.getItem(AUTOSTART_POLICY_KEY) === null) {
+      try {
+        await invoke("set_autostart", { enabled: false });
+        localStorage.setItem(AUTOSTART_KEY, "off");
+        localStorage.setItem(AUTOSTART_POLICY_KEY, "manual");
+      } catch { /* Retry next launch if the LaunchAgent is unavailable. */ }
     }
     const backgroundStart = await invoke<boolean>("startup_is_background");
     if (!backgroundStart) {
@@ -1255,12 +1546,25 @@ if (currentWindow) {
     setWorker("developer", "Working");
   }
   if (["listening", "speaking", "working"].includes(visualPreviewMode)) {
-    pushLyric("user", "帮我看看 src 目录最近改了什么");
-    pushLyric("jarvis", visualPreviewMode === "working"
-      ? "好的，正在查看 git 历史并整理最近三笔提交的摘要…"
-      : "好的，src 目录最近的三笔提交分别是窗口控制、托盘图标和会话动画。");
+    const previewConversation: Array<[LyricRole, string]> = [
+      ["user", "帮我看看 src 目录最近改了什么"],
+      ["jarvis", "收到。我会检查当前工作树，并按影响范围整理最近的界面变化。"],
+      ["system", "CODEX THREAD CONNECTED // LOCAL WORKSPACE"],
+      ["jarvis", "已经确认窗口控制、托盘交互和角色动画都在同一个视觉运行时中。"],
+      ["user", "当前应用不要设置开机启动，我手动唤醒。"],
+      ["jarvis", "已切换为手动启动策略，旧版本遗留的登录启动状态也会在升级后关闭。"],
+      ["user", "状态栏图标也简洁一点。"],
+      ["jarvis", "状态栏已使用可自动适配明暗模式的单色 J 图标。"],
+      ["user", "现在把聊天记录做成可以滚动查看的透明现实屏。"],
+      ["jarvis", visualPreviewMode === "working"
+        ? "正在同步完整会话流，并构建可展开的半透明 HUD 历史界面…"
+        : "会话 HUD 已连接；你可以滚动查看，同时最新消息会继续动态更新。"],
+    ];
+    for (const [role, text] of previewConversation) pushLyric(role, text);
     if (visualPreviewMode === "speaking") pushLyric("system", "Codex Voice 已上线，直接对话");
   }
+  if (previewParams.get("history") === "1") setHistoryOpen(true, false);
+  if (previewParams.get("settings") === "1") void openSettings();
 }
 
 async function armWakeListener() {
