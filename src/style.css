@@ -1,5 +1,5 @@
 :root{font-family:"Avenir Next",ui-sans-serif,system-ui,sans-serif;color:#eaf9ff;background:#02070b;font-synthesis:none}*{box-sizing:border-box}html,body,#app{width:100%;height:100%;margin:0;overflow:hidden}button,input{font:inherit}button{color:inherit}
-.shell{--accent:#20c7ff;--rgb:32,199,255;--voice-pulse:1;--voice-glow:.45;position:relative;width:100%;height:100%;min-width:900px;min-height:600px;isolation:isolate;background:#02070b}.shell[data-mode=working]{--accent:#ff9b2f;--rgb:255,155,47}.shell[data-mode=stopped]{--accent:#ff493e;--rgb:255,73,62}
+.shell{--accent:#20c7ff;--rgb:32,199,255;--voice-pulse:1;--voice-glow:.45;--jaw-open:0;--jaw-wide:0;--jaw-round:0;position:relative;width:100%;height:100%;min-width:900px;min-height:600px;isolation:isolate;background:#02070b}.shell[data-mode=working]{--accent:#ff9b2f;--rgb:255,155,47}.shell[data-mode=stopped]{--accent:#ff493e;--rgb:255,73,62}
 .visual-source{position:absolute;inset:-2%;width:104%;height:104%;object-fit:cover;opacity:.27;filter:blur(2px) brightness(.72) contrast(1.06) saturate(1.12);z-index:-5}.shade{position:absolute;inset:0;z-index:-4;background:linear-gradient(90deg,rgba(1,6,10,.78),rgba(1,6,10,.12) 28%,rgba(1,6,10,.14) 72%,rgba(1,6,10,.8)),linear-gradient(0deg,rgba(1,5,8,.68),transparent 38%,rgba(1,6,10,.48))}.scanlines{position:absolute;inset:0;pointer-events:none;opacity:.1;background:repeating-linear-gradient(0deg,transparent 0 3px,rgba(37,194,255,.14) 4px);mix-blend-mode:screen}.vignette{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 140px #000,inset 0 0 50px rgba(var(--rgb),.12)}
 .hud-panel{background:linear-gradient(105deg,rgba(2,12,18,.9),rgba(5,21,29,.55));border:1px solid rgba(var(--rgb),.45);box-shadow:0 0 24px rgba(var(--rgb),.12),inset 0 0 18px rgba(var(--rgb),.06);backdrop-filter:blur(14px)}.topbar{position:absolute;top:22px;left:28px;right:28px;height:54px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;clip-path:polygon(0 0,100% 0,100% 70%,98.5% 100%,1.5% 100%,0 70%)}
 .brand{display:flex;gap:13px;align-items:center;font-family:Orbitron,sans-serif;letter-spacing:.22em;font-size:12px;color:#94cadd}.brand strong{color:var(--accent);font-size:18px;text-shadow:0 0 14px var(--accent)}.brand i,.status i{width:8px;height:8px;background:var(--accent);border-radius:50%;box-shadow:0 0 12px var(--accent)}.brand span{height:20px;width:1px;background:#39778d}.brand em{font-style:normal}.status{position:absolute;left:50%;transform:translateX(-50%);display:flex;gap:12px;align-items:center;font-family:Orbitron;letter-spacing:.28em;color:var(--accent)}.status i{animation:pulse 1.7s infinite}.icon-button{margin-left:auto;border:1px solid #27788f;background:#06141a;width:32px;height:28px;cursor:pointer}
@@ -72,8 +72,10 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 .avatar-window{position:absolute;inset:0;width:100%;height:100%;overflow:visible;mask:none;-webkit-mask:none}
 .character-rig{position:absolute;inset:auto;left:50%;top:50%;width:min(48vw,620px);height:min(88vh,820px);display:flex;align-items:center;justify-content:center;z-index:10;border-radius:44%;animation:minimal-character-float 5.5s ease-in-out infinite}
 .helmet-character{height:100%;width:auto;max-width:100%;object-fit:contain;filter:saturate(1.08) contrast(1.1) drop-shadow(0 0 18px rgba(var(--rgb),calc(.28 + var(--voice-glow) * .42))) drop-shadow(0 0 54px rgba(var(--rgb),.22));transition:filter .28s,transform .1s linear}
+.jaw-cavity{position:absolute;left:50%;top:50%;z-index:3;height:100%;aspect-ratio:2/3;pointer-events:none;clip-path:polygon(28% 72%,72% 72%,70% 83%,62% 91%,38% 91%,30% 83%);background:radial-gradient(ellipse at 50% 76%,rgba(5,19,24,.98),rgba(0,5,8,.96) 58%,rgba(15,61,72,.72));box-shadow:inset 0 0 20px rgba(0,0,0,.96),0 0 12px rgba(var(--rgb),calc(var(--jaw-open) * .28));opacity:clamp(0,calc(var(--jaw-open) * 1.2),.94);transform:translate(-50%,-50%) scale(var(--voice-pulse));transform-origin:center;will-change:opacity}
+.helmet-jaw{position:absolute;left:50%;top:50%;z-index:4;height:100%;width:auto;max-width:100%;pointer-events:none;object-fit:contain;clip-path:polygon(28% 72%,72% 72%,70% 83%,62% 91%,38% 91%,30% 83%);filter:saturate(1.08) contrast(1.1);transform:translate(-50%,-50%) scale(var(--voice-pulse)) translateY(calc(var(--jaw-open) * 12px)) scaleX(calc(1 + var(--jaw-wide) * .018 - var(--jaw-round) * .012)) scaleY(calc(1 + var(--jaw-round) * .008));transform-origin:center;will-change:transform}
 .character-aura{position:absolute;inset:8% 28%;z-index:1;border-radius:48%;background:radial-gradient(ellipse,rgba(var(--rgb),calc(.06 + var(--voice-glow) * .08)),rgba(var(--rgb),.02) 52%,transparent 75%);filter:blur(18px);transform:scale(calc(.97 + var(--voice-glow) * .16));transition:transform .12s linear}
-.helmet-scan{inset:0;-webkit-mask:url("/assets/jarvis-character-v2.png") center/auto 100% no-repeat;mask:url("/assets/jarvis-character-v2.png") center/auto 100% no-repeat;opacity:.34}
+.helmet-scan{inset:0;z-index:5;-webkit-mask:url("/assets/jarvis-character-v2.png") center/auto 100% no-repeat;mask:url("/assets/jarvis-character-v2.png") center/auto 100% no-repeat;opacity:.34}
 #particle-field{position:absolute;inset:0;width:100%;height:100%;z-index:12;pointer-events:none;mix-blend-mode:screen}
 
 /* Frameless karaoke stream below Jarvis; the whole lyric area opens history. */
@@ -224,7 +226,9 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 @keyframes history-scan{from{transform:translateY(-30%)}to{transform:translateY(650%)}}
 @keyframes quit-confirm-pulse{50%{opacity:.68}}
 .shell.is-forming .helmet-character{animation:minimal-materialize 3.2s cubic-bezier(.18,.72,.12,1) both}
+.shell.is-forming .helmet-jaw{animation:jaw-overlay-materialize 3.2s ease-out both}
 .shell:has(.character-rig:hover) .helmet-character{filter:saturate(1.14) contrast(1.12) drop-shadow(0 0 24px rgba(var(--rgb),.62)) drop-shadow(0 0 68px rgba(var(--rgb),.26))}
+.shell:has(.character-rig:hover) .helmet-jaw{filter:saturate(1.14) contrast(1.12)}
 
 .assembly-orbits{position:absolute;inset:-8% -34%;z-index:1;opacity:0;pointer-events:none;transform:scale(.7);transition:opacity .5s ease}
 .assembly-orbits i{position:absolute;border-radius:50%;border:1px solid rgba(34,199,255,.56);box-shadow:0 0 16px rgba(34,199,255,.2),inset 0 0 16px rgba(34,199,255,.08)}
@@ -240,11 +244,11 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 .shell[data-mode=working] .assembly-orbits i:nth-child(2){animation:spin 34s linear infinite reverse}
 .shell[data-mode=working] .assembly-orbits i:nth-child(3){animation:spin 22s linear infinite}
 
-.armor-shards{position:absolute;inset:0;z-index:5;pointer-events:none}
+.armor-shards{position:absolute;inset:0;z-index:6;pointer-events:none}
 .armor-shard{position:absolute;inset:0;opacity:0;background:url("/assets/jarvis-character-v2.png") center/auto 100% no-repeat;clip-path:var(--shard-clip);filter:saturate(1.2) brightness(1.18) drop-shadow(0 0 10px #20c7ff) drop-shadow(0 0 22px rgba(32,199,255,.55));transform-origin:center;will-change:transform,opacity,filter}
 .armor-shard.amber-edge{filter:saturate(1.15) brightness(1.2) drop-shadow(0 0 9px #ff9b2f) drop-shadow(0 0 20px rgba(255,155,47,.55))}
 .shell.is-forming .armor-shard{animation:armor-shard-assemble 3.2s cubic-bezier(.14,.68,.16,1) var(--shard-delay) both}
-.assembly-flash{position:absolute;inset:14% 23%;z-index:6;border-radius:45%;pointer-events:none;opacity:0;background:radial-gradient(ellipse,rgba(207,247,255,.72),rgba(34,199,255,.22) 24%,rgba(34,199,255,.04) 54%,transparent 72%);mix-blend-mode:screen;filter:blur(12px)}
+.assembly-flash{position:absolute;inset:14% 23%;z-index:7;border-radius:45%;pointer-events:none;opacity:0;background:radial-gradient(ellipse,rgba(207,247,255,.72),rgba(34,199,255,.22) 24%,rgba(34,199,255,.04) 54%,transparent 72%);mix-blend-mode:screen;filter:blur(12px)}
 .shell.is-forming .assembly-flash{animation:assembly-core-flash 3.2s ease-out both}
 .shell.action-acknowledge .character-rig{animation:gesture-acknowledge .82s cubic-bezier(.2,.72,.2,1) both}
 .shell.action-approval .character-rig{animation:gesture-attention 1.8s ease-in-out both}
@@ -290,6 +294,7 @@ dialog{z-index:50}
 
 @keyframes minimal-character-float{0%,100%{transform:translate(-50%,-50%)}50%{transform:translate(-50%,calc(-50% - 8px))}}
 @keyframes minimal-materialize{0%,26%{opacity:0;filter:blur(18px) brightness(3.2) saturate(2);transform:scale(.84)}44%{opacity:.1;filter:blur(10px) brightness(2.8) saturate(1.9);transform:scale(.91)}68%{opacity:.38;filter:blur(4px) brightness(2.05) saturate(1.55);transform:scale(.97)}87%{opacity:.9;filter:blur(1px) brightness(1.4) saturate(1.25);transform:scale(1.015)}100%{opacity:1;filter:saturate(1.08) contrast(1.1) drop-shadow(0 0 24px rgba(var(--rgb),.54));transform:scale(var(--voice-pulse))}}
+@keyframes jaw-overlay-materialize{0%,32%{opacity:0}58%{opacity:.2}82%{opacity:.86}100%{opacity:1}}
 @keyframes armor-shard-assemble{0%{opacity:0;transform:translate(var(--shard-x),var(--shard-y)) rotate(var(--shard-rotation)) scale(.62);filter:brightness(2.3) saturate(1.6) drop-shadow(0 0 22px #20c7ff)}12%{opacity:.96}68%{opacity:1;transform:translate(0,0) rotate(0) scale(1);filter:brightness(1.25) saturate(1.2) drop-shadow(0 0 12px #20c7ff)}84%{opacity:.92;transform:translate(0,0) rotate(0) scale(1)}100%{opacity:0;transform:translate(0,0) rotate(0) scale(1);filter:brightness(1.05) saturate(1.05) drop-shadow(0 0 4px rgba(32,199,255,.2))}}
 @keyframes assembly-orbits-in{0%{opacity:0;transform:scale(1.55)}18%{opacity:.78}68%{opacity:.56;transform:scale(.92)}100%{opacity:0;transform:scale(.72)}}
 @keyframes assembly-spin{to{transform:rotate(280deg)}}
@@ -319,6 +324,8 @@ dialog{z-index:50}
   .permission-setting{margin:12px 0;padding:10px}.permission-setting label{padding:8px}
 }
 @media(prefers-reduced-motion:reduce){
+  .helmet-jaw{transform:translate(-50%,-50%) scale(var(--voice-pulse))!important;animation:none!important}
+  .jaw-cavity{opacity:0!important}
   .history-hud,.history-trigger,.character-rig,.lyrics{transition-duration:.01ms!important}
   .history-hud::after,.history-entry{animation:none!important}
   .history-scroll{scroll-behavior:auto}

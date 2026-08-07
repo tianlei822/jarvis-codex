@@ -181,6 +181,20 @@ test("quit confirmation stays inside the icon control", () => {
   assert.match(frontend, /quitButton\.setAttribute\("aria-label", t\("confirmQuit"\)\)/);
 });
 
+test("Jarvis jaw follows remote speech spectrum with reduced-motion fallback", () => {
+  assert.match(frontend, /class="jaw-cavity"[^>]*aria-hidden="true"/);
+  assert.match(frontend, /id="jarvis-jaw" class="helmet-jaw"[^>]*aria-hidden="true"/);
+  assert.match(frontend, /getByteFrequencyData/);
+  assert.match(frontend, /speechFrame\(remoteAnalyser/);
+  assert.doesNotMatch(frontend, /speechFrame\(microphoneAnalyser/);
+  for (const property of ["--jaw-open", "--jaw-wide", "--jaw-round"]) {
+    assert.match(frontend, new RegExp(`setProperty\\("${property}"`));
+  }
+  assert.match(styles, /\.helmet-jaw\{[^}]*clip-path:polygon/);
+  assert.match(styles, /\.jaw-cavity\{[^}]*clip-path:polygon/);
+  assert.match(styles, /prefers-reduced-motion:reduce[^}]*\.helmet-jaw/);
+});
+
 test("settings keep actions visible while long content scrolls independently", () => {
   assert.match(frontend, /id="settings-dialog" class="settings-dialog" tabindex="-1"/);
   assert.match(frontend, /id="settings-body" class="settings-body"/);

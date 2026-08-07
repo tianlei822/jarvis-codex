@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initialLanguage, LANGUAGE_KEY, translate, type AppLanguage, type TranslationKey } from "./i18n";
+import { CLOSED_JAW_POSE, advanceJawPose, targetJawPose, type JawPose, type SpeechFrame } from "./jaw-sync";
 import "./style.css";
 
 type Mode = "booting" | "ready" | "voice-starting" | "listening" | "working" | "speaking" | "degraded" | "stopped";
@@ -120,6 +121,8 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <div class="assembly-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="armor-shards" aria-hidden="true"></div>
         <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" data-i18n-alt="characterAlt" alt="${t("characterAlt")}" draggable="false">
+        <span class="jaw-cavity" aria-hidden="true"></span>
+        <img id="jarvis-jaw" class="helmet-jaw" src="/assets/jarvis-character-v2.png" alt="" aria-hidden="true" draggable="false">
         <div class="helmet-scan"></div>
         <div class="assembly-flash" aria-hidden="true"></div>
       </div>
@@ -1012,6 +1015,7 @@ new ResizeObserver(() => {
 requestAnimationFrame(drawParticleField);
 
 const analyserSamples = new WeakMap<AnalyserNode, Uint8Array<ArrayBuffer>>();
+const frequencySamples = new WeakMap<AnalyserNode, Uint8Array<ArrayBuffer>>();
 function analyserLevel(analyser: AnalyserNode | null) {
   if (!analyser) return 0;
   let samples = analyserSamples.get(analyser);
@@ -1028,9 +1032,79 @@ function analyserLevel(analyser: AnalyserNode | null) {
   return Math.min(1, Math.sqrt(energy / samples.length) * 5);
 }
 
+function bandEnergy(
+  samples: Uint8Array<ArrayBuffer>,
+  binWidth: number,
+  minimumHz: number,
+  maximumHz: number,
+) {
+  const first = Math.max(0, Math.floor(minimumHz / binWidth));
+  const last = Math.min(samples.length, Math.ceil(maximumHz / binWidth));
+  let energy = 0;
+  for (let index = first; index < last; index += 1) {
+    const amplitude = samples[index] / 255;
+    energy += amplitude * amplitude;
+  }
+  return last > first ? Math.sqrt(energy / (last - first)) : 0;
+}
+
+function speechFrame(
+  analyser: AnalyserNode | null,
+  level: number,
+  previousLevel: number,
+): SpeechFrame {
+  if (!analyser) return { level: 0, low: 0, mid: 0, high: 0 };
+  let samples = frequencySamples.get(analyser);
+  if (!samples || samples.length !== analyser.frequencyBinCount) {
+    samples = new Uint8Array(analyser.frequencyBinCount);
+    frequencySamples.set(analyser, samples);
+  }
+  analyser.getByteFrequencyData(samples);
+  const binWidth = (audioContext?.sampleRate ?? 48_000) / analyser.fftSize;
+  return {
+    level,
+    low: bandEnergy(samples, binWidth, 90, 420),
+    mid: bandEnergy(samples, binWidth, 420, 1_800),
+    high: bandEnergy(samples, binWidth, 1_800, 5_200),
+    transient: Math.min(1, Math.max(0, level - previousLevel) * 5),
+  };
+}
+
+function previewSpeechFrame(time: number): SpeechFrame {
+  const vowel = (Math.sin(time / 118) + 1) / 2;
+  const sibilant = Math.max(0, Math.sin(time / 73 + 1.2));
+  return {
+    level: state.level,
+    low: 0.24 + vowel * 0.66,
+    mid: 0.32 + vowel * 0.58,
+    high: 0.08 + sibilant * 0.82,
+    transient: Math.max(0, Math.sin(time / 91)) * 0.3,
+  };
+}
+
+let jawPose: JawPose = { ...CLOSED_JAW_POSE };
+let previousSpeakerLevel = 0;
+let lastAudioMeterAt = performance.now();
+function updateJawPose(target: JawPose, now: number) {
+  jawPose = advanceJawPose(jawPose, target, Math.min(50, now - lastAudioMeterAt));
+  lastAudioMeterAt = now;
+  shell.style.setProperty("--jaw-open", jawPose.open.toFixed(4));
+  shell.style.setProperty("--jaw-wide", jawPose.wide.toFixed(4));
+  shell.style.setProperty("--jaw-round", jawPose.round.toFixed(4));
+}
+
+function closeJaw() {
+  jawPose = { ...CLOSED_JAW_POSE };
+  previousSpeakerLevel = 0;
+  shell.style.setProperty("--jaw-open", "0");
+  shell.style.setProperty("--jaw-wide", "0");
+  shell.style.setProperty("--jaw-round", "0");
+}
+
 function updateAudioMeters() {
+  const now = performance.now();
   if (!currentWindow) {
-    const time = performance.now();
+    const time = now;
     state.level = state.mode === "speaking"
       ? .52 + Math.sin(time / 125) * .16
       : state.mode === "working"
@@ -1040,6 +1114,10 @@ function updateAudioMeters() {
           : 0;
     shell.style.setProperty("--voice-pulse", String(1 + state.level * .05));
     shell.style.setProperty("--voice-glow", String(.45 + state.level * .55));
+    const target = state.mode === "speaking"
+      ? targetJawPose(previewSpeechFrame(time))
+      : CLOSED_JAW_POSE;
+    updateJawPose(target, now);
     requestAnimationFrame(updateAudioMeters);
     return;
   }
@@ -1048,6 +1126,11 @@ function updateAudioMeters() {
   state.level = Math.max(state.level, micLevel, speakerLevel);
   shell.style.setProperty("--voice-pulse", String(1 + state.level * .05));
   shell.style.setProperty("--voice-glow", String(.45 + state.level * .55));
+  updateJawPose(
+    targetJawPose(speechFrame(remoteAnalyser, speakerLevel, previousSpeakerLevel)),
+    now,
+  );
+  previousSpeakerLevel = speakerLevel;
   if (state.directVoice?.voiceActive && !state.agentWorking) {
     if (speakerLevel > 0.08 && state.mode !== "speaking") setMode("speaking");
     if (speakerLevel < 0.025 && state.mode === "speaking") setMode("listening");
@@ -1260,7 +1343,8 @@ async function waitForIceGathering(connection: RTCPeerConnection) {
 function attachAnalyser(stream: MediaStream, target: "microphone" | "remote") {
   audioContext ??= new AudioContext();
   const analyser = audioContext.createAnalyser();
-  analyser.fftSize = 512;
+  analyser.fftSize = target === "remote" ? 1024 : 512;
+  analyser.smoothingTimeConstant = target === "remote" ? 0.08 : 0.35;
   audioContext.createMediaStreamSource(stream).connect(analyser);
   if (target === "microphone") microphoneAnalyser = analyser;
   else remoteAnalyser = analyser;
@@ -1277,6 +1361,7 @@ function cleanupPeer() {
   voiceAudio.srcObject = null;
   microphoneAnalyser = null;
   remoteAnalyser = null;
+  closeJaw();
 }
 
 const sleep = (milliseconds: number) =>
