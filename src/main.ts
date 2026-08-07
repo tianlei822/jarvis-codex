@@ -26,6 +26,7 @@ type WakeEvent = {
   cold?: boolean;
 };
 type PermissionMode = "safe" | "auto" | "full";
+type SubtitlePalette = "dual" | "ice" | "amber" | "mint";
 
 const state = {
   mode: "booting" as Mode,
@@ -42,6 +43,7 @@ const THREAD_KEY_PREFIX = "jarvis.threadId:";
 const PERMISSION_KEY = "jarvis.permissionMode";
 const AUTOSTART_KEY = "jarvis.autostart";
 const AUTOSTART_POLICY_KEY = "jarvis.autostartPolicy:v1";
+const SUBTITLE_PALETTE_KEY = "jarvis.subtitlePalette";
 let appLanguage = initialLanguage();
 const t = (key: TranslationKey, values?: Record<string, string | number>) =>
   translate(appLanguage, key, values);
@@ -56,8 +58,13 @@ function storedPermissionMode(): PermissionMode {
   // back to "auto" on the next launch.
   return value === "safe" ? value : "auto";
 }
+function storedSubtitlePalette(): SubtitlePalette {
+  const value = localStorage.getItem(SUBTITLE_PALETTE_KEY);
+  return value === "ice" || value === "amber" || value === "mint" ? value : "dual";
+}
 let workspace = "";
 let permissionMode = storedPermissionMode();
+let subtitlePalette = storedSubtitlePalette();
 const savedThreadId = () => localStorage.getItem(`${THREAD_KEY_PREFIX}${workspace}`);
 let peer: RTCPeerConnection | null = null;
 let microphoneStream: MediaStream | null = null;
@@ -93,7 +100,7 @@ if (currentWindow) {
 }
 
 document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
-<main class="shell" data-mode="booting">
+<main class="shell" data-mode="booting" data-subtitle-palette="${subtitlePalette}">
   <canvas id="particle-field" width="1440" height="900" aria-hidden="true"></canvas>
   <div id="window-drag-handle" class="window-drag-handle" aria-hidden="true"><i></i></div>
   <header class="topbar hud-panel">
@@ -158,7 +165,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   </footer>
   <div id="degraded-banner" class="degraded-banner" hidden><b data-i18n="permissionBannerTitle">${t("permissionBannerTitle")}</b><span id="degraded-copy">${t("microphoneFirstUse")}</span></div>
   <dialog id="approval"><h2 data-i18n="approvalTitle">${t("approvalTitle")}</h2><p id="approval-copy">${t("approvalDescription")}</p><div><button id="deny" data-i18n="deny">${t("deny")}</button><button id="approve" data-i18n="allowOnce">${t("allowOnce")}</button></div></dialog>
-  <dialog id="settings-dialog" class="settings-dialog">
+  <dialog id="settings-dialog" class="settings-dialog" tabindex="-1">
     <header class="settings-header">
       <div><span data-i18n="settingsKicker">${t("settingsKicker")}</span><h2 data-i18n="settingsTitle">${t("settingsTitle")}</h2></div>
       <small data-i18n="wakePhrase">${t("wakePhrase")}</small>
@@ -176,6 +183,15 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <div class="language-switch" role="group" aria-label="${t("languageGroup")}">
           <button type="button" data-language="zh" aria-pressed="${appLanguage === "zh"}">中文</button>
           <button type="button" data-language="en" aria-pressed="${appLanguage === "en"}">English</button>
+        </div>
+      </section>
+      <section class="settings-section subtitle-setting">
+        <header><b data-i18n="subtitlePaletteTitle">${t("subtitlePaletteTitle")}</b><span data-i18n="subtitlePaletteInstant">${t("subtitlePaletteInstant")}</span></header>
+        <div class="subtitle-palettes" role="group" aria-label="${t("subtitlePaletteGroup")}">
+          <button type="button" data-subtitle-palette="dual" aria-pressed="${subtitlePalette === "dual"}"><i aria-hidden="true"></i><span data-i18n="subtitlePaletteDual">${t("subtitlePaletteDual")}</span></button>
+          <button type="button" data-subtitle-palette="ice" aria-pressed="${subtitlePalette === "ice"}"><i aria-hidden="true"></i><span data-i18n="subtitlePaletteIce">${t("subtitlePaletteIce")}</span></button>
+          <button type="button" data-subtitle-palette="amber" aria-pressed="${subtitlePalette === "amber"}"><i aria-hidden="true"></i><span data-i18n="subtitlePaletteAmber">${t("subtitlePaletteAmber")}</span></button>
+          <button type="button" data-subtitle-palette="mint" aria-pressed="${subtitlePalette === "mint"}"><i aria-hidden="true"></i><span data-i18n="subtitlePaletteMint">${t("subtitlePaletteMint")}</span></button>
         </div>
       </section>
       <section class="settings-section">
@@ -282,6 +298,7 @@ async function applyLanguage(language: AppLanguage, persist = true) {
   }
   refreshLocalizedRuntimeCopy();
   $(".language-switch").setAttribute("aria-label", t("languageGroup"));
+  $(".subtitle-palettes").setAttribute("aria-label", t("subtitlePaletteGroup"));
   setMode(state.mode);
   for (const [role, status] of workerStates) setWorker(role, status.key, status.active);
   syncPermissionControls();
@@ -296,6 +313,19 @@ async function applyLanguage(language: AppLanguage, persist = true) {
 
 for (const button of document.querySelectorAll<HTMLButtonElement>(".language-switch button")) {
   button.addEventListener("click", () => void applyLanguage(button.dataset.language as AppLanguage));
+}
+
+function applySubtitlePalette(palette: SubtitlePalette) {
+  subtitlePalette = palette;
+  shell.dataset.subtitlePalette = palette;
+  localStorage.setItem(SUBTITLE_PALETTE_KEY, palette);
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".subtitle-palettes button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.subtitlePalette === palette));
+  }
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>(".subtitle-palettes button")) {
+  button.addEventListener("click", () => applySubtitlePalette(button.dataset.subtitlePalette as SubtitlePalette));
 }
 
 function revealControls() {
@@ -321,6 +351,8 @@ let liveLyric: HTMLElement | null = null;
 let liveHistoryEntry: HTMLElement | null = null;
 let historyPinnedToBottom = true;
 let unseenHistoryEntries = 0;
+let finalizedLyricByRole: Partial<Record<LyricRole, string>> = {};
+let finalizedHistoryByRole: Partial<Record<LyricRole, string>> = {};
 
 const historyRoleLabelKeys: Record<LyricRole, TranslationKey> = {
   user: "roleUser",
@@ -407,6 +439,7 @@ function appendHistoryEntry(role: LyricRole, text: string, live = false) {
 function updateLiveHistory(role: LyricRole, text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
+  delete finalizedHistoryByRole[role];
   if (liveHistoryEntry?.dataset.role !== role) {
     appendHistoryEntry(role, trimmed, true);
     return;
@@ -423,9 +456,10 @@ function finalizeLiveHistory(role: LyricRole, text: string) {
     if (trimmed && body) body.textContent = trimmed;
     settleLiveHistory();
     scrollToHistoryEnd();
-  } else if (trimmed) {
+  } else if (trimmed && finalizedHistoryByRole[role] !== trimmed) {
     appendHistoryEntry(role, trimmed);
   }
+  if (trimmed) finalizedHistoryByRole[role] = trimmed;
 }
 
 function clearConversationHistory() {
@@ -433,6 +467,8 @@ function clearConversationHistory() {
   liveHistoryEntry = null;
   historyPinnedToBottom = true;
   unseenHistoryEntries = 0;
+  finalizedLyricByRole = {};
+  finalizedHistoryByRole = {};
   lyricsElement.replaceChildren();
   historyList.replaceChildren();
   historyEmpty.hidden = false;
@@ -476,6 +512,8 @@ function syncLyricAges() {
 function pushLyric(role: LyricRole, text: string, live = false) {
   const trimmed = text.trim();
   if (!trimmed) return;
+  delete finalizedLyricByRole[role];
+  delete finalizedHistoryByRole[role];
   settleLiveLyric();
   const line = document.createElement("span");
   line.className = "lyric-line";
@@ -492,6 +530,7 @@ function pushLyric(role: LyricRole, text: string, live = false) {
 function updateLiveLyric(role: LyricRole, text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
+  delete finalizedLyricByRole[role];
   if (liveLyric?.dataset.role === role) liveLyric.textContent = trimmed;
   else {
     settleLiveLyric();
@@ -512,7 +551,7 @@ function finalizeLiveLyric(role: LyricRole, text: string) {
   if (liveLyric?.dataset.role === role) {
     if (trimmed) liveLyric.textContent = trimmed;
     settleLiveLyric();
-  } else if (trimmed) {
+  } else if (trimmed && finalizedLyricByRole[role] !== trimmed) {
     settleLiveLyric();
     const line = document.createElement("span");
     line.className = "lyric-line";
@@ -521,6 +560,7 @@ function finalizeLiveLyric(role: LyricRole, text: string) {
     line.textContent = trimmed;
     lyricsElement.append(line);
   }
+  if (trimmed) finalizedLyricByRole[role] = trimmed;
   syncLyricAges();
   finalizeLiveHistory(role, trimmed);
 }
@@ -1398,7 +1438,9 @@ $("#command-form").addEventListener("submit", async (event) => {
   state.manualStop = false;
   setPlainText(transcript, text);
   dropLiveCaret();
-  pushLyric("user", text);
+  // Realtime Voice echoes appended text through transcript events. Keep this
+  // line live so the echo updates and finalizes the existing subtitle.
+  pushLyric("user", text, state.directVoice?.voiceActive === true);
   input.value = "";
   if (!currentWindow) {
     setLocalizedText(response, "previewTextWorking");
@@ -1460,7 +1502,11 @@ async function openSettings() {
     try { ($("#autostart-setting") as HTMLInputElement).checked = await invoke<boolean>("autostart_enabled"); }
     catch { /* autostart plugin unavailable */ }
   }
-  if (!settings.open) settings.showModal();
+  if (!settings.open) {
+    settings.showModal();
+    settings.focus({ preventScroll: true });
+    ($("#settings-body") as HTMLElement).scrollTop = 0;
+  }
 }
 $("#settings").addEventListener("click", () => void openSettings());
 // Frameless window: custom controls replace the native titlebar.
@@ -1472,6 +1518,7 @@ function disarmQuit() {
   quitButton.classList.remove("arming");
   quitButton.textContent = "✕";
   quitButton.title = t("quitJarvis");
+  quitButton.setAttribute("aria-label", t("quitJarvis"));
   scheduleControlsHide();
 }
 quitButton.addEventListener("click", async () => {
@@ -1480,8 +1527,9 @@ quitButton.addEventListener("click", async () => {
     quitArmed = true;
     revealControls();
     quitButton.classList.add("arming");
-    quitButton.textContent = t("confirm");
+    quitButton.textContent = "✓";
     quitButton.title = t("confirmQuit");
+    quitButton.setAttribute("aria-label", t("confirmQuit"));
     quitArmTimer = window.setTimeout(disarmQuit, 2600);
     return;
   }

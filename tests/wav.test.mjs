@@ -10,6 +10,9 @@ const cargoManifest = await readFile(
   new URL("../src-tauri/Cargo.toml", import.meta.url),
   "utf8",
 );
+const tauriConfig = JSON.parse(
+  await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"),
+);
 const wakeHelper = await readFile(
   new URL("../src-tauri/wake-helper/JarvisWakeListener.swift", import.meta.url),
   "utf8",
@@ -116,7 +119,7 @@ test("conversation history streams into a scrollable holographic HUD", () => {
   assert.match(frontend, /finalizeAgentLyric\(text\)/);
   assert.doesNotMatch(frontend, /function ageLyrics/);
   assert.match(styles, /\.history-trigger\{[^}]*cursor:pointer/);
-  assert.match(styles, /\.history-trigger\{[^}]*left:50%;bottom:96px/);
+  assert.match(styles, /\.history-trigger\{[^}]*left:50%;bottom:132px/);
   assert.match(styles, /\.history-trigger\{[^}]*background:none;[^}]*border:0/);
   assert.match(styles, /\.lyric-line\[data-age="0"\]\{[^}]*opacity:1/);
   assert.match(styles, /\.lyric-line\[data-age="4"\]\{[^}]*opacity:\.18/);
@@ -126,13 +129,67 @@ test("conversation history streams into a scrollable holographic HUD", () => {
   assert.match(styles, /\.history-hud\{[^}]*left:50%/);
 });
 
+test("Voice text echo reuses the submitted command subtitle", () => {
+  assert.match(frontend, /pushLyric\("user", text, state\.directVoice\?\.voiceActive === true\)/);
+  assert.match(frontend, /finalizedLyricByRole\[role\] !== trimmed/);
+  assert.match(frontend, /finalizedHistoryByRole\[role\] !== trimmed/);
+  assert.match(frontend, /delete finalizedLyricByRole\[role\]/);
+  assert.match(frontend, /delete finalizedHistoryByRole\[role\]/);
+});
+
+test("long subtitles wrap without ellipsis clamping", () => {
+  assert.doesNotMatch(styles, /-webkit-line-clamp/);
+  assert.match(styles, /\.lyric-line\{[^}]*white-space:pre-wrap/);
+  assert.match(styles, /\.lyric-line\{[^}]*overflow-wrap:anywhere/);
+});
+
+test("subtitle color palettes are configurable and persisted", () => {
+  assert.match(frontend, /type SubtitlePalette = "dual" \| "ice" \| "amber" \| "mint"/);
+  assert.match(frontend, /const SUBTITLE_PALETTE_KEY = "jarvis\.subtitlePalette"/);
+  for (const palette of ["dual", "ice", "amber", "mint"]) {
+    assert.match(frontend, new RegExp(`data-subtitle-palette="${palette}"`));
+    assert.match(styles, new RegExp(`data-subtitle-palette="${palette}"`));
+  }
+  assert.match(frontend, /localStorage\.setItem\(SUBTITLE_PALETTE_KEY, palette\)/);
+  assert.match(styles, /\.shell\[data-mode="working"\] \.lyric-line\[data-age="0"\]\{color:var\(--lyric-current\)/);
+  assert.match(localization, /subtitlePaletteTitle: "字幕配色"/);
+  assert.match(localization, /subtitlePaletteTitle: "Subtitle colors"/);
+});
+
+test("settings and controls stay compact around Jarvis", () => {
+  assert.match(styles, /\.settings-dialog::backdrop\{[^}]*background:transparent/);
+  assert.match(styles, /\.settings-dialog\{[^}]*width:min\(520px/);
+  assert.match(styles, /\.language-setting\{[^}]*grid-template-columns:auto 176px/);
+  assert.match(styles, /\.language-switch button\{[^}]*min-height:28px/);
+  assert.match(styles, /\.settings-header h2\{[^}]*font-size:16px/);
+  assert.match(styles, /\.settings-status dd\{[^}]*font-size:11px/);
+  assert.match(styles, /\.permission-setting span b\{[^}]*font-size:12px/);
+  assert.match(styles, /\.settings-actions button\{[^}]*font-size:11px/);
+  assert.match(styles, /\.window-controls\{[^}]*left:calc\(50% - 252px\);[^}]*gap:12px/);
+  assert.match(styles, /#settings\{[^}]*left:calc\(50% \+ 196px\)/);
+  assert.match(styles, /\.mic\{[^}]*left:calc\(50% - 252px\)/);
+  assert.match(styles, /\.stop\{[^}]*left:calc\(50% \+ 196px\)/);
+  assert.equal(tauriConfig.app.windows[0].width, 1100);
+  assert.equal(tauriConfig.app.windows[0].height, 760);
+  assert.equal(tauriConfig.app.windows[0].minWidth, 900);
+  assert.equal(tauriConfig.app.windows[0].minHeight, 600);
+});
+
+test("quit confirmation stays inside the icon control", () => {
+  assert.match(frontend, /quitButton\.textContent = "✓"/);
+  assert.doesNotMatch(frontend, /quitButton\.textContent = t\("confirm"\)/);
+  assert.match(frontend, /quitButton\.setAttribute\("aria-label", t\("confirmQuit"\)\)/);
+});
+
 test("settings keep actions visible while long content scrolls independently", () => {
-  assert.match(frontend, /id="settings-dialog" class="settings-dialog"/);
+  assert.match(frontend, /id="settings-dialog" class="settings-dialog" tabindex="-1"/);
   assert.match(frontend, /id="settings-body" class="settings-body"/);
   assert.match(frontend, /<footer class="settings-actions">/);
   assert.match(styles, /\.settings-dialog\[open\]\{[^}]*grid-template-rows:auto minmax\(0,1fr\) auto/);
   assert.match(styles, /\.settings-body\{[^}]*overflow-y:auto/);
   assert.match(styles, /\.settings-actions\{[^}]*flex-shrink:0/);
+  assert.match(frontend, /settings\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(frontend, /\("#settings-body"\) as HTMLElement\)\.scrollTop = 0/);
 });
 
 test("frameless window exposes reachable drag surfaces", () => {
