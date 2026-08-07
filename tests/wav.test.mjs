@@ -92,3 +92,18 @@ test("wake activates the macOS app before focusing the Jarvis window", () => {
   assert.match(backend, /set_always_on_top\(false\)/);
   assert.match(backend, /raise_jarvis_window\(&app\)/);
 });
+
+test("a hidden Jarvis window reopens from the macOS Dock", () => {
+  assert.match(backend, /RunEvent::Reopen/);
+  assert.match(backend, /raise_jarvis_window\(app_handle\)/);
+});
+
+test("Codex failures leave the working state and surface the error", () => {
+  assert.match(frontend, /method === "error"/);
+  assert.match(frontend, /params\?\.turn\?\.status === "failed"/);
+  assert.match(frontend, /failAgentTurn/);
+});
+
+test("Voice avoids repetitive waiting filler during Codex handoffs", () => {
+  assert.match(backend, /Do not say generic waiting or checking filler/);
+});
