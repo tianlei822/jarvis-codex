@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { initialLanguage, LANGUAGE_KEY, translate, type AppLanguage, type TranslationKey } from "./i18n";
 import "./style.css";
 
 type Mode = "booting" | "ready" | "voice-starting" | "listening" | "working" | "speaking" | "degraded" | "stopped";
@@ -41,10 +42,13 @@ const THREAD_KEY_PREFIX = "jarvis.threadId:";
 const PERMISSION_KEY = "jarvis.permissionMode";
 const AUTOSTART_KEY = "jarvis.autostart";
 const AUTOSTART_POLICY_KEY = "jarvis.autostartPolicy:v1";
-const permissionLabels: Record<PermissionMode, string> = {
-  safe: "安全模式 · 需要时确认",
-  auto: "自动办公 · 当前目录自主执行",
-  full: "完全访问 · 高风险",
+let appLanguage = initialLanguage();
+const t = (key: TranslationKey, values?: Record<string, string | number>) =>
+  translate(appLanguage, key, values);
+const permissionLabelKeys: Record<PermissionMode, TranslationKey> = {
+  safe: "permissionSafeLabel",
+  auto: "permissionAutoLabel",
+  full: "permissionFullLabel",
 };
 function storedPermissionMode(): PermissionMode {
   const value = localStorage.getItem(PERMISSION_KEY);
@@ -93,13 +97,13 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <canvas id="particle-field" width="1440" height="900" aria-hidden="true"></canvas>
   <div id="window-drag-handle" class="window-drag-handle" aria-hidden="true"><i></i></div>
   <header class="topbar hud-panel">
-    <div class="brand"><i></i><strong>JARVIS</strong><span></span><em>CODEX VOICE SYSTEM</em></div>
-    <div class="status"><i></i><b id="mode-label">INITIALIZING</b></div>
-    <button id="settings" class="icon-button" aria-label="设置" title="设置">⌘</button>
+    <div class="brand"><i></i><strong>JARVIS</strong><span></span><em data-i18n="brandSystem">${t("brandSystem")}</em></div>
+    <div class="status"><i></i><b id="mode-label">${t("modeBooting")}</b></div>
+    <button id="settings" class="icon-button" data-i18n-aria-label="settings" data-i18n-title="settings" aria-label="${t("settings")}" title="${t("settings")}">⌘</button>
     <div class="window-controls">
-      <button id="win-quit" class="icon-button danger" aria-label="退出 Jarvis" title="退出 Jarvis">✕</button>
-      <button id="win-minimize" class="icon-button" aria-label="最小化" title="最小化">–</button>
-      <button id="win-hide" class="icon-button" aria-label="隐藏窗口" title="隐藏窗口">▾</button>
+      <button id="win-quit" class="icon-button danger" data-i18n-aria-label="quitJarvis" data-i18n-title="quitJarvis" aria-label="${t("quitJarvis")}" title="${t("quitJarvis")}">✕</button>
+      <button id="win-minimize" class="icon-button" data-i18n-aria-label="minimize" data-i18n-title="minimize" aria-label="${t("minimize")}" title="${t("minimize")}">–</button>
+      <button id="win-hide" class="icon-button" data-i18n-aria-label="hideWindow" data-i18n-title="hideWindow" aria-label="${t("hideWindow")}" title="${t("hideWindow")}">▾</button>
     </div>
   </header>
   <section class="stage">
@@ -108,79 +112,86 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <div class="character-rig">
         <div class="assembly-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="armor-shards" aria-hidden="true"></div>
-        <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" alt="Jarvis holographic helmet" draggable="false">
+        <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" data-i18n-alt="characterAlt" alt="${t("characterAlt")}" draggable="false">
         <div class="helmet-scan"></div>
         <div class="assembly-flash" aria-hidden="true"></div>
       </div>
       <canvas id="wave" width="900" height="120"></canvas>
     </div>
-    <div class="identity"><span>JARVIS CORE</span><b id="identity-state">SYSTEM BOOT</b></div>
-    <button id="history-trigger" class="history-trigger" aria-label="查看完整聊天记录" aria-controls="history-hud" aria-expanded="false">
-      <span class="history-trigger-label"><i></i>LIVE TRANSCRIPT</span>
+    <div class="identity"><span data-i18n="jarvisCore">${t("jarvisCore")}</span><b id="identity-state">${t("modeBootingDetail")}</b></div>
+    <button id="history-trigger" class="history-trigger" aria-label="${t("historyOpen")}" aria-controls="history-hud" aria-expanded="false">
+      <span class="history-trigger-label"><i></i><span data-i18n="historyLabel">${t("historyLabel")}</span></span>
       <span class="lyrics" id="lyrics" aria-live="polite"></span>
-      <span class="history-trigger-hint">点击查看完整记录 ↗</span>
+      <span class="history-trigger-hint" data-i18n="historyHint">${t("historyHint")}</span>
       <b id="history-unseen" hidden>0</b>
     </button>
   </section>
   <aside class="workers">
-    <article class="worker active" data-role="orchestrator"><span>›_</span><div><b>Codex</b><small>Connecting</small></div><i></i></article>
-    <article class="worker" data-role="developer"><span>⌬</span><div><b>Developer</b><small>Standby</small></div><i></i></article>
-    <article class="worker" data-role="researcher"><span>⌕</span><div><b>Researcher</b><small>Standby</small></div><i></i></article>
-    <article class="worker" data-role="reviewer"><span>✓</span><div><b>Reviewer</b><small>Standby</small></div><i></i></article>
+    <article class="worker active" data-role="orchestrator"><span>›_</span><div><b>Codex</b><small data-i18n="workerConnecting">${t("workerConnecting")}</small></div><i></i></article>
+    <article class="worker" data-role="developer"><span>⌬</span><div><b data-i18n="workerDeveloper">${t("workerDeveloper")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
+    <article class="worker" data-role="researcher"><span>⌕</span><div><b data-i18n="workerResearcher">${t("workerResearcher")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
+    <article class="worker" data-role="reviewer"><span>✓</span><div><b data-i18n="workerReviewer">${t("workerReviewer")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
   </aside>
   <section class="dialogue hud-panel">
-    <b>YOU</b><p id="user-transcript">“嗨，Jarvis”</p>
-    <b class="jarvis">JARVIS</b><p id="assistant-transcript">正在连接 Codex 原生任务线程…</p>
+    <b data-i18n="roleUser">${t("roleUser")}</b><p id="user-transcript">${t("helloJarvis")}</p>
+    <b class="jarvis" data-i18n="roleJarvis">${t("roleJarvis")}</b><p id="assistant-transcript">${t("connectingThread")}</p>
   </section>
   <div id="history-backdrop" class="history-backdrop" aria-hidden="true"></div>
   <aside id="history-hud" class="history-hud" role="dialog" aria-modal="true" aria-labelledby="history-title" aria-hidden="true" inert>
     <div class="history-hud-grid" aria-hidden="true"></div>
     <header class="history-header">
-      <div><span>JARVIS // CONVERSATION LOG</span><h2 id="history-title">聊天历史</h2></div>
-      <i><span></span>LIVE</i>
-      <button id="history-close" aria-label="关闭对话记录" title="关闭">×</button>
+      <div><span data-i18n="historyKicker">${t("historyKicker")}</span><h2 id="history-title" data-i18n="historyTitle">${t("historyTitle")}</h2></div>
+      <i><span></span><b data-i18n="historyLive">${t("historyLive")}</b></i>
+      <button id="history-close" data-i18n-aria-label="historyClose" data-i18n-title="historyClose" aria-label="${t("historyClose")}" title="${t("historyClose")}">×</button>
     </header>
     <div id="history-scroll" class="history-scroll" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
       <div id="history-list" class="history-list"></div>
-      <p id="history-empty" class="history-empty">尚未建立会话记录<br><span>AWAITING VOICE OR TEXT INPUT</span></p>
+      <p id="history-empty" class="history-empty"><span data-i18n="historyEmpty">${t("historyEmpty")}</span><br><small data-i18n="historyEmptyDetail">${t("historyEmptyDetail")}</small></p>
     </div>
-    <button id="history-jump" class="history-jump" hidden><span id="history-jump-copy">查看最新消息</span><b>↓</b></button>
-    <footer class="history-footer"><span id="history-follow-state">AUTO FOLLOW</span><i></i><span>SCROLL // REVIEW</span></footer>
+    <button id="history-jump" class="history-jump" hidden><span id="history-jump-copy">${t("historyLatest")}</span><b>↓</b></button>
+    <footer class="history-footer"><span id="history-follow-state">${t("historyFollow")}</span><i></i><span data-i18n="historyReview">${t("historyReview")}</span></footer>
   </aside>
   <footer class="controls">
-    <button id="mic" class="control mic"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8.25" y="3" width="7.5" height="11.5" rx="3.75"></rect><path d="M5.5 11.25v.75a6.5 6.5 0 0 0 13 0v-.75M12 18.5V22M8.75 22h6.5"></path></svg></span><b>CODEX VOICE</b><small>V3 WEBRTC · DIRECT</small></button>
-    <form id="command-form" class="command"><input id="command-input" aria-label="文字指令" placeholder="Voice 不可用时，发送本地 Codex 文字任务…" autocomplete="off"><button>EXECUTE</button></form>
-    <button id="stop" class="control stop"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect class="stop-mark" x="6.5" y="6.5" width="11" height="11" rx="1.8"></rect></svg></span><b>STOP</b><small>INTERRUPT ALL</small></button>
+    <button id="mic" class="control mic"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8.25" y="3" width="7.5" height="11.5" rx="3.75"></rect><path d="M5.5 11.25v.75a6.5 6.5 0 0 0 13 0v-.75M12 18.5V22M8.75 22h6.5"></path></svg></span><b data-i18n="voiceControl">${t("voiceControl")}</b><small data-i18n="voiceControlDetail">${t("voiceControlDetail")}</small></button>
+    <form id="command-form" class="command"><input id="command-input" data-i18n-aria-label="commandLabel" data-i18n-placeholder="commandPlaceholder" aria-label="${t("commandLabel")}" placeholder="${t("commandPlaceholder")}" autocomplete="off"><button data-i18n="execute">${t("execute")}</button></form>
+    <button id="stop" class="control stop"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect class="stop-mark" x="6.5" y="6.5" width="11" height="11" rx="1.8"></rect></svg></span><b data-i18n="stop">${t("stop")}</b><small data-i18n="stopDetail">${t("stopDetail")}</small></button>
   </footer>
-  <div id="degraded-banner" class="degraded-banner" hidden><b>JARVIS NEEDS PERMISSION</b><span id="degraded-copy">首次使用请允许麦克风和语音识别。</span></div>
-  <dialog id="approval"><h2>高风险操作确认</h2><p id="approval-copy">Codex 请求执行需要确认的动作。</p><div><button id="deny">拒绝</button><button id="approve">允许一次</button></div></dialog>
+  <div id="degraded-banner" class="degraded-banner" hidden><b data-i18n="permissionBannerTitle">${t("permissionBannerTitle")}</b><span id="degraded-copy">${t("microphoneFirstUse")}</span></div>
+  <dialog id="approval"><h2 data-i18n="approvalTitle">${t("approvalTitle")}</h2><p id="approval-copy">${t("approvalDescription")}</p><div><button id="deny" data-i18n="deny">${t("deny")}</button><button id="approve" data-i18n="allowOnce">${t("allowOnce")}</button></div></dialog>
   <dialog id="settings-dialog" class="settings-dialog">
     <header class="settings-header">
-      <div><span>JARVIS // CORE CONFIGURATION</span><h2>系统设置</h2></div>
-      <small>唤醒词：嗨 Jarvis / Hey Jarvis</small>
+      <div><span data-i18n="settingsKicker">${t("settingsKicker")}</span><h2 data-i18n="settingsTitle">${t("settingsTitle")}</h2></div>
+      <small data-i18n="wakePhrase">${t("wakePhrase")}</small>
     </header>
     <div id="settings-body" class="settings-body">
       <dl class="settings-status">
-        <div><dt>唤醒监听</dt><dd id="wake-auth">检测中</dd></div>
-        <div><dt>语音核心</dt><dd id="voice-auth">检测中</dd></div>
-        <div><dt>权限模式</dt><dd id="permission-mode-label">—</dd></div>
-        <div><dt>当前线程</dt><dd id="thread-id">—</dd></div>
-        <div class="wide"><dt>工作目录</dt><dd id="workspace">—</dd></div>
+        <div><dt data-i18n="wakeListener">${t("wakeListener")}</dt><dd id="wake-auth">${t("checking")}</dd></div>
+        <div><dt data-i18n="voiceCore">${t("voiceCore")}</dt><dd id="voice-auth">${t("checking")}</dd></div>
+        <div><dt data-i18n="permissionMode">${t("permissionMode")}</dt><dd id="permission-mode-label">—</dd></div>
+        <div><dt data-i18n="currentThread">${t("currentThread")}</dt><dd id="thread-id">—</dd></div>
+        <div class="wide"><dt data-i18n="workspace">${t("workspace")}</dt><dd id="workspace">—</dd></div>
       </dl>
+      <section class="settings-section language-setting">
+        <header><b data-i18n="languageTitle">${t("languageTitle")}</b><span data-i18n="languageInstant">${t("languageInstant")}</span></header>
+        <div class="language-switch" role="group" aria-label="${t("languageGroup")}">
+          <button type="button" data-language="zh" aria-pressed="${appLanguage === "zh"}">中文</button>
+          <button type="button" data-language="en" aria-pressed="${appLanguage === "en"}">English</button>
+        </div>
+      </section>
       <section class="settings-section">
-        <header><b>WORKSPACE</b><span>重启后生效</span></header>
-        <label class="workspace-setting">工作目录<input id="workspace-setting" autocomplete="off" spellcheck="false"></label>
+        <header><b data-i18n="workspaceTitle">${t("workspaceTitle")}</b><span data-i18n="restartRequired">${t("restartRequired")}</span></header>
+        <label class="workspace-setting"><span data-i18n="workspace">${t("workspace")}</span><input id="workspace-setting" autocomplete="off" spellcheck="false"></label>
       </section>
       <fieldset class="permission-setting">
-        <legend>Codex 操作权限</legend>
-        <label><input type="radio" name="permission-mode" value="safe"><span><b>安全模式</b><small>越界或高风险操作时询问</small></span></label>
-        <label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b>自动办公</b><small>当前目录内自主执行，越界直接阻止</small></span><em>推荐</em></label>
-        <label class="danger"><input type="radio" name="permission-mode" value="full"><span><b>完全访问</b><small>本次运行不限制目录且不询问</small></span></label>
+        <legend data-i18n="operationsPermission">${t("operationsPermission")}</legend>
+        <label><input type="radio" name="permission-mode" value="safe"><span><b data-i18n="permissionSafeTitle">${t("permissionSafeTitle")}</b><small data-i18n="permissionSafeDescription">${t("permissionSafeDescription")}</small></span></label>
+        <label class="recommended"><input type="radio" name="permission-mode" value="auto"><span><b data-i18n="permissionAutoTitle">${t("permissionAutoTitle")}</b><small data-i18n="permissionAutoDescription">${t("permissionAutoDescription")}</small></span><em data-i18n="recommended">${t("recommended")}</em></label>
+        <label class="danger"><input type="radio" name="permission-mode" value="full"><span><b data-i18n="permissionFullTitle">${t("permissionFullTitle")}</b><small data-i18n="permissionFullDescription">${t("permissionFullDescription")}</small></span></label>
       </fieldset>
-      <label class="autostart-setting"><input type="checkbox" id="autostart-setting"><span><b>登录后自动启动</b><small>保持关闭即可仅手动唤醒</small></span></label>
-      <p class="settings-note">工作目录修改后重启生效；完全访问在重启后回落为自动办公。新开线程会结束当前任务，原线程仍保留在 Codex 历史记录中。</p>
+      <label class="autostart-setting"><input type="checkbox" id="autostart-setting"><span><b data-i18n="autostartTitle">${t("autostartTitle")}</b><small data-i18n="autostartDescription">${t("autostartDescription")}</small></span></label>
+      <p class="settings-note" data-i18n="settingsNote">${t("settingsNote")}</p>
     </div>
-    <footer class="settings-actions"><button id="new-thread" class="new-thread">＋ 新开线程</button><span></span><button id="close-settings">取消</button><button id="save-settings" class="primary">保存设置</button></footer>
+    <footer class="settings-actions"><button id="new-thread" class="new-thread" data-i18n="newThread">${t("newThread")}</button><span></span><button id="close-settings" data-i18n="cancel">${t("cancel")}</button><button id="save-settings" class="primary" data-i18n="saveSettings">${t("saveSettings")}</button></footer>
   </dialog>
 </main>`;
 
@@ -212,6 +223,80 @@ let controlsHideTimer: number | undefined;
 let characterActionTimer: number | undefined;
 let quitArmed = false;
 let quitArmTimer: number | undefined;
+const workerStates = new Map<string, { key: TranslationKey; active: boolean }>();
+type TranslationValues = Record<string, string | number>;
+type LocalizedValues = TranslationValues | (() => TranslationValues);
+const localizedRuntimeCopy = new Map<Element, { key: TranslationKey; values?: LocalizedValues }>();
+
+function resolveLocalizedValues(values?: LocalizedValues) {
+  return typeof values === "function" ? values() : values;
+}
+
+function setLocalizedText(element: Element, key: TranslationKey, values?: LocalizedValues) {
+  localizedRuntimeCopy.set(element, { key, values });
+  element.textContent = t(key, resolveLocalizedValues(values));
+}
+
+function setPlainText(element: Element, text: string) {
+  localizedRuntimeCopy.delete(element);
+  element.textContent = text;
+}
+
+function refreshLocalizedRuntimeCopy() {
+  for (const [element, copy] of localizedRuntimeCopy) {
+    element.textContent = t(copy.key, resolveLocalizedValues(copy.values));
+  }
+  if (!currentWindow) {
+    workspace = t("previewWorkspace");
+    ($("#workspace-setting") as HTMLInputElement).value = workspace;
+  }
+}
+
+async function applyLanguage(language: AppLanguage, persist = true) {
+  appLanguage = language;
+  document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  if (persist) localStorage.setItem(LANGUAGE_KEY, language);
+
+  for (const element of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
+    element.textContent = t(element.dataset.i18n as TranslationKey);
+  }
+  for (const element of document.querySelectorAll<HTMLElement>("[data-i18n-title]")) {
+    element.title = t(element.dataset.i18nTitle as TranslationKey);
+  }
+  for (const element of document.querySelectorAll<HTMLElement>("[data-i18n-aria-label]")) {
+    element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel as TranslationKey));
+  }
+  for (const element of document.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]")) {
+    element.placeholder = t(element.dataset.i18nPlaceholder as TranslationKey);
+  }
+  for (const element of document.querySelectorAll<HTMLImageElement>("[data-i18n-alt]")) {
+    element.alt = t(element.dataset.i18nAlt as TranslationKey);
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".language-switch button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.language === language));
+  }
+  for (const entry of historyList.querySelectorAll<HTMLElement>(".history-entry")) {
+    const role = entry.dataset.role as LyricRole;
+    const label = entry.querySelector<HTMLElement>("header b");
+    if (label && historyRoleLabelKeys[role]) label.textContent = t(historyRoleLabelKeys[role]);
+  }
+  refreshLocalizedRuntimeCopy();
+  $(".language-switch").setAttribute("aria-label", t("languageGroup"));
+  setMode(state.mode);
+  for (const [role, status] of workerStates) setWorker(role, status.key, status.active);
+  syncPermissionControls();
+  updateHistoryIndicators();
+  if (state.directVoice) updateVoiceInfo(state.directVoice);
+  if (state.wake) updateWakeStatus(state.wake);
+  if (currentWindow) {
+    try { await invoke("set_app_language", { language }); }
+    catch { /* Keep renderer localization available if the tray is unavailable. */ }
+  }
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>(".language-switch button")) {
+  button.addEventListener("click", () => void applyLanguage(button.dataset.language as AppLanguage));
+}
 
 function revealControls() {
   if (controlsHideTimer !== undefined) window.clearTimeout(controlsHideTimer);
@@ -237,10 +322,10 @@ let liveHistoryEntry: HTMLElement | null = null;
 let historyPinnedToBottom = true;
 let unseenHistoryEntries = 0;
 
-const historyRoleLabels: Record<LyricRole, string> = {
-  user: "YOU",
-  jarvis: "JARVIS",
-  system: "SYSTEM",
+const historyRoleLabelKeys: Record<LyricRole, TranslationKey> = {
+  user: "roleUser",
+  jarvis: "roleJarvis",
+  system: "roleSystem",
 };
 
 function historyIsOpen() {
@@ -259,11 +344,11 @@ function updateHistoryIndicators() {
   historyTrigger.dataset.unseen = hasUnseen ? count : "";
   historyTrigger.setAttribute(
     "aria-label",
-    hasUnseen ? `查看完整聊天记录，${count} 条新消息` : "查看完整聊天记录",
+    hasUnseen ? t("historyOpenUnread", { count }) : t("historyOpen"),
   );
   historyJump.hidden = !hasUnseen || !historyIsOpen();
-  historyJumpCopy.textContent = `${count} 条新消息`;
-  historyFollowState.textContent = historyPinnedToBottom ? "AUTO FOLLOW" : "POSITION HELD";
+  historyJumpCopy.textContent = hasUnseen ? t("historyUnread", { count }) : t("historyLatest");
+  historyFollowState.textContent = historyPinnedToBottom ? t("historyFollow") : t("historyHeld");
 }
 
 function scrollToHistoryEnd(behavior: ScrollBehavior = "auto", force = false) {
@@ -291,7 +376,7 @@ function appendHistoryEntry(role: LyricRole, text: string, live = false) {
 
   const meta = document.createElement("header");
   const label = document.createElement("b");
-  label.textContent = historyRoleLabels[role];
+  label.textContent = t(historyRoleLabelKeys[role]);
   const timestamp = document.createElement("time");
   timestamp.dateTime = new Date().toISOString();
   timestamp.textContent = new Date().toLocaleTimeString([], {
@@ -516,19 +601,24 @@ type ApprovalRequest = { id: number | string; method: string };
 const approvalQueue: ApprovalRequest[] = [];
 function presentNextApproval() {
   if (approval.open || approvalQueue.length === 0) return;
-  $("#approval-copy").textContent = `Codex 请求：${approvalQueue[0].method}`;
+  $("#approval-copy").textContent = t("approvalRequest", { method: approvalQueue[0].method });
   approval.showModal();
 }
-const copy: Record<Mode, [string, string]> = {
-  booting: ["INITIALIZING", "SYSTEM BOOT"], ready: ["READY", "CODEX VOICE STANDBY"],
-  "voice-starting": ["VOICE LINKING", "OPENING CODEX VOICE"], listening: ["LISTENING", "OFFICIAL VOICE ONLINE"],
-  working: ["CODEX WORKING", "TASK EXECUTION"], speaking: ["JARVIS SPEAKING", "VOICE OUTPUT"],
-  degraded: ["PERMISSION NEEDED", "WAKE SYSTEM OFFLINE"], stopped: ["INTERRUPTED", "ALL SYSTEMS HALTED"],
+const modeCopyKeys: Record<Mode, [TranslationKey, TranslationKey]> = {
+  booting: ["modeBooting", "modeBootingDetail"],
+  ready: ["modeReady", "modeReadyDetail"],
+  "voice-starting": ["modeVoiceStarting", "modeVoiceStartingDetail"],
+  listening: ["modeListening", "modeListeningDetail"],
+  working: ["modeWorking", "modeWorkingDetail"],
+  speaking: ["modeSpeaking", "modeSpeakingDetail"],
+  degraded: ["modeDegraded", "modeDegradedDetail"],
+  stopped: ["modeStopped", "modeStoppedDetail"],
 };
 
 function setMode(mode: Mode) {
   state.mode = mode; shell.setAttribute("data-mode", mode);
-  $("#mode-label").textContent = copy[mode][0]; $("#identity-state").textContent = copy[mode][1];
+  $("#mode-label").textContent = t(modeCopyKeys[mode][0]);
+  $("#identity-state").textContent = t(modeCopyKeys[mode][1]);
   if (mode === "voice-starting") {
     shell.classList.remove("is-forming");
     void shell.clientWidth;
@@ -536,10 +626,12 @@ function setMode(mode: Mode) {
     startParticleFormation();
   }
 }
-function setWorker(role: string, label: string, active = true) {
+function setWorker(role: string, key: TranslationKey, active = true) {
   const card = document.querySelector<HTMLElement>(`.worker[data-role="${role}"]`);
   if (!card) return;
-  card.classList.toggle("active", active); card.querySelector("small")!.textContent = label;
+  workerStates.set(role, { key, active });
+  card.classList.toggle("active", active);
+  card.querySelector("small")!.textContent = t(key);
 }
 function roleOf(params: any) {
   const text = JSON.stringify(params ?? {}).toLowerCase();
@@ -927,14 +1019,38 @@ updateAudioMeters();
 function updateVoiceInfo(info: DirectVoice) {
   state.directVoice = info;
   mic.classList.toggle("active", info.voiceActive);
+  const phaseKeys: Record<string, TranslationKey> = {
+    standby: "voiceStandby",
+    connected: "voiceConnected",
+    error: "voiceError",
+    closed: "voiceClosedState",
+    starting: "voiceStartingState",
+    stopping: "voiceStoppingState",
+  };
+  const phase = phaseKeys[info.phase] ? t(phaseKeys[info.phase]) : info.phase;
   $("#voice-auth").textContent = info.codexConnected
-    ? `${info.protocol} · ${info.voiceActive ? "connected" : info.phase}`
-    : `${info.protocol} · standby`;
+    ? `${info.protocol} · ${info.voiceActive ? t("voiceConnected") : phase}`
+    : `${info.protocol} · ${t("voiceStandby")}`;
   if (info.threadId) {
     state.session = { threadId: info.threadId, cwd: workspace };
-    $("#thread-id").textContent = info.threadId;
+    setPlainText($("#thread-id"), info.threadId);
     localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, info.threadId);
   }
+}
+
+function updateWakeStatus(status: WakeStatus) {
+  const authorizationKeys: Record<string, TranslationKey> = {
+    denied: "authorizationDenied",
+    restricted: "authorizationRestricted",
+    notDetermined: "authorizationPending",
+  };
+  $("#wake-auth").textContent = status.ready
+    ? t("wakeReady")
+    : status.authorization === "authorized"
+      ? t("wakeRearming")
+      : authorizationKeys[status.authorization]
+        ? t(authorizationKeys[status.authorization])
+        : status.authorization;
 }
 
 function failAgentTurn(detail: string) {
@@ -942,13 +1058,13 @@ function failAgentTurn(detail: string) {
   triggerCharacterAction("error");
   setMode("degraded");
   banner.hidden = false;
-  $("#degraded-copy").textContent = detail;
-  response.textContent = detail;
+  setPlainText($("#degraded-copy"), detail);
+  setPlainText(response, detail);
   dropLiveCaret();
   pushLyric("system", detail);
-  setWorker("orchestrator", "Error", false);
+  setWorker("orchestrator", "workerError", false);
   for (const role of ["developer", "researcher", "reviewer"]) {
-    setWorker(role, "Standby", false);
+    setWorker(role, "workerStandby", false);
   }
 }
 
@@ -967,7 +1083,7 @@ async function handle(message: Message) {
     } catch (error) {
       triggerCharacterAction("error");
       setMode("degraded");
-      response.textContent = `Codex Voice SDP 连接失败：${String(error)}`;
+      setLocalizedText(response, "sdpConnectionFailed", { detail: String(error) });
     }
   } else if (method === "thread/realtime/started") {
     updateVoiceInfo({
@@ -981,31 +1097,31 @@ async function handle(message: Message) {
     banner.hidden = true;
     setMode("listening");
     triggerCharacterAction("acknowledge");
-    setWorker("orchestrator", "Official Voice online");
-    response.textContent = "Codex 官方 Voice 已上线。你现在可以直接和 Jarvis 对话。";
-    pushLyric("system", "Codex Voice 已上线，直接对话");
+    setWorker("orchestrator", "workerVoiceOnline");
+    setLocalizedText(response, "voiceOnline");
+    pushLyric("system", t("voiceOnlineLyric"));
   } else if (method === "thread/realtime/transcript/delta") {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     if (params?.role === "assistant") {
       assistantTranscriptBuffer += delta;
-      response.textContent = assistantTranscriptBuffer;
+      setPlainText(response, assistantTranscriptBuffer);
       updateLiveLyric("jarvis", assistantTranscriptBuffer);
       if (!state.agentWorking) setMode("speaking");
     } else {
       userTranscriptBuffer += delta;
-      transcript.textContent = userTranscriptBuffer;
+      setPlainText(transcript, userTranscriptBuffer);
       updateLiveLyric("user", userTranscriptBuffer);
       if (!state.agentWorking) setMode("listening");
     }
   } else if (method === "thread/realtime/transcript/done") {
     const text = typeof params?.text === "string" ? params.text.trim() : "";
     if (params?.role === "assistant") {
-      if (text) response.textContent = text;
+      if (text) setPlainText(response, text);
       finalizeLiveLyric("jarvis", text || assistantTranscriptBuffer);
       assistantTranscriptBuffer = "";
       if (!state.agentWorking) setMode("listening");
     } else {
-      if (text) transcript.textContent = text;
+      if (text) setPlainText(transcript, text);
       finalizeLiveLyric("user", text || userTranscriptBuffer);
       userTranscriptBuffer = "";
       if (text) triggerCharacterAction("acknowledge");
@@ -1014,19 +1130,19 @@ async function handle(message: Message) {
     const itemType = String(params?.item?.type ?? "");
     if (itemType.includes("handoff") || itemType.includes("delegation")) {
       setMode("working");
-      setWorker("orchestrator", "Delegating to Codex");
+      setWorker("orchestrator", "workerDelegating");
     }
   } else if (method === "error") {
-    const detail = params?.error?.message ?? params?.message ?? "Codex task failed";
+    const detail = params?.error?.message ?? params?.message ?? t("codexTaskFailed");
     if (params?.willRetry === true) {
-      response.textContent = `Codex 暂时出错，正在重试：${detail}`;
+      setLocalizedText(response, "codexRetrying", { detail });
       setMode("working");
-      setWorker("orchestrator", "Retrying");
+      setWorker("orchestrator", "workerRetrying");
     } else {
       failAgentTurn(detail);
     }
   } else if (method === "thread/realtime/error") {
-    const detail = params?.message ?? "Codex Voice realtime error";
+    const detail = params?.message ?? t("voiceRealtimeError");
     failAgentTurn(detail);
   } else if (method === "thread/realtime/closed") {
     cleanupPeer();
@@ -1039,9 +1155,9 @@ async function handle(message: Message) {
     });
     if (!state.manualStop) {
       setMode("ready");
-      response.textContent = "Codex Voice 已结束。再次说“嗨 Jarvis”即可唤醒。";
+      setLocalizedText(response, "voiceClosed");
       dropLiveCaret();
-      pushLyric("system", "Voice 已结束，说“嗨 Jarvis”再次唤醒");
+      pushLyric("system", t("voiceClosedLyric"));
       await armWakeListener();
     }
   } else if (method === "turn/started") {
@@ -1049,15 +1165,15 @@ async function handle(message: Message) {
     agentMessageBuffer = "";
     finalizedAgentMessage = "";
     state.agentWorking = true;
-    setMode("working"); setWorker("orchestrator", "Codex working");
+    setMode("working"); setWorker("orchestrator", "workerWorking");
   } else if (method === "item/agentMessage/delta") {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     agentMessageBuffer += delta;
-    if (agentMessageBuffer) response.textContent = agentMessageBuffer;
+    if (agentMessageBuffer) setPlainText(response, agentMessageBuffer);
     if (agentMessageBuffer) updateLiveLyric("jarvis", agentMessageBuffer);
   } else if (method === "turn/completed") {
     if (params?.turn?.status === "failed") {
-      failAgentTurn(params.turn.error?.message ?? "Codex task failed");
+      failAgentTurn(params.turn.error?.message ?? t("codexTaskFailed"));
       return;
     }
     state.agentWorking = false;
@@ -1066,18 +1182,18 @@ async function handle(message: Message) {
     dropLiveCaret();
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
-    setWorker("orchestrator", state.manualStop ? "Interrupted" : "Ready", !state.manualStop);
+    setWorker("orchestrator", state.manualStop ? "workerInterrupted" : "workerReady", !state.manualStop);
     for (const role of ["developer", "researcher", "reviewer"]) {
-      setWorker(role, state.manualStop ? "Interrupted" : "Standby", false);
+      setWorker(role, state.manualStop ? "workerInterrupted" : "workerStandby", false);
     }
   } else if (method === "item/started") {
-    if (!state.manualStop) setWorker(roleOf(params), "Working");
+    if (!state.manualStop) setWorker(roleOf(params), "workerWorking");
   }
   else if (method === "item/completed") {
-    setWorker(roleOf(params), "Complete", false);
+    setWorker(roleOf(params), "workerComplete", false);
     if (params?.item?.type === "agentMessage") {
       const text = typeof params.item.text === "string" ? params.item.text : agentMessageBuffer;
-      if (text) response.textContent = text;
+      if (text) setPlainText(response, text);
       finalizeAgentLyric(text);
       agentMessageBuffer = "";
     }
@@ -1145,11 +1261,11 @@ async function acquireMicrophone(coldStart: boolean) {
       });
     } catch (error) {
       if (!coldStart || !isNotAllowedError(error) || attempt === attempts) throw error;
-      response.textContent = `正在等待系统释放麦克风… ${attempt}/${attempts - 1}`;
+      setLocalizedText(response, "waitingMicrophone", { attempt, total: attempts - 1 });
       await sleep(700);
     }
   }
-  throw new Error("麦克风初始化失败");
+  throw new Error(t("microphoneInitFailed"));
 }
 
 async function startDirectVoice({ coldStart = false } = {}) {
@@ -1164,11 +1280,11 @@ async function startDirectVoice({ coldStart = false } = {}) {
   recoverableColdStartError = false;
   setMode("voice-starting");
   banner.hidden = true;
-  response.textContent = "正在建立 Codex 官方 Voice V3 WebRTC 会话…";
+  setLocalizedText(response, "voiceConnecting");
   try {
     const microphoneAuthorization = await invoke<string>("request_microphone_permission");
     if (microphoneAuthorization !== "authorized") {
-      throw new Error("请在系统设置 → 隐私与安全性 → 麦克风中允许 Jarvis Codex。");
+      throw new Error(t("microphonePermission"));
     }
     await invoke("disarm_wake_listener");
     if (coldStart) {
@@ -1185,7 +1301,7 @@ async function startDirectVoice({ coldStart = false } = {}) {
     const connection = new RTCPeerConnection();
     peer = connection;
     const track = microphoneStream.getAudioTracks()[0];
-    if (!track) throw new Error("未找到麦克风音轨");
+    if (!track) throw new Error(t("microphoneTrackMissing"));
     connection.addTrack(track, microphoneStream);
     connection.createDataChannel("oai-events");
     connection.ontrack = (event) => {
@@ -1198,14 +1314,14 @@ async function startDirectVoice({ coldStart = false } = {}) {
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === "failed") {
         setMode("degraded");
-        response.textContent = "Codex Voice WebRTC 连接失败。";
+        setLocalizedText(response, "voiceWebrtcFailed");
       }
     };
     const offer = await connection.createOffer();
     await connection.setLocalDescription(offer);
     await waitForIceGathering(connection);
     const sdp = connection.localDescription?.sdp;
-    if (!sdp) throw new Error("WebRTC 未生成 SDP offer");
+    if (!sdp) throw new Error(t("sdpMissing"));
 
     const info = await invoke<DirectVoice>("start_codex_voice", {
       cwd: workspace,
@@ -1220,8 +1336,8 @@ async function startDirectVoice({ coldStart = false } = {}) {
     recoverableColdStartError = coldStart && isNotAllowedError(error);
     setMode("degraded");
     banner.hidden = false;
-    $("#degraded-copy").textContent = String(error);
-    response.textContent = String(error);
+    setPlainText($("#degraded-copy"), String(error));
+    setPlainText(response, String(error));
     await armWakeListener();
   } finally {
     voiceStartInFlight = false;
@@ -1244,11 +1360,7 @@ if (currentWindow) {
   await listen("jarvis-tray-settings", () => void openSettings());
   await listen<WakeStatus>("jarvis-wake-status", ({ payload }) => {
     state.wake = payload;
-    $("#wake-auth").textContent = payload.ready
-      ? "Local listener ready"
-      : payload.authorization === "authorized"
-        ? "Waiting to re-arm"
-        : payload.authorization;
+    updateWakeStatus(payload);
     if (payload.ready) {
       if (recoverableColdStartError && state.mode === "degraded") {
         recoverableColdStartError = false;
@@ -1256,19 +1368,24 @@ if (currentWindow) {
         setMode("ready");
       }
       if (state.mode === "ready") {
-        response.textContent = "我在。直接说“嗨 Jarvis”。";
-        setWorker("orchestrator", "Wake word armed");
+        setLocalizedText(response, "readyForWake");
+        setWorker("orchestrator", "workerWakeArmed");
       }
     }
   });
   await listen<WakeEvent>("jarvis-wake", ({ payload }) => {
-    transcript.textContent = "“嗨，Jarvis”";
+    setLocalizedText(transcript, "helloJarvis");
     state.manualStop = false;
     if (!payload.ok) {
       setMode("degraded");
       banner.hidden = false;
-      $("#degraded-copy").textContent = payload.error ?? "无法打开官方 Codex Voice。";
-      response.textContent = payload.error ?? "无法打开官方 Codex Voice。";
+      if (payload.error) {
+        setPlainText($("#degraded-copy"), payload.error);
+        setPlainText(response, payload.error);
+      } else {
+        setLocalizedText($("#degraded-copy"), "voiceOpenFailed");
+        setLocalizedText(response, "voiceOpenFailed");
+      }
       return;
     }
     banner.hidden = true;
@@ -1279,17 +1396,17 @@ $("#command-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const input = $("#command-input") as HTMLInputElement, text = input.value.trim();
   if (!text) return;
   state.manualStop = false;
-  transcript.textContent = text;
+  setPlainText(transcript, text);
   dropLiveCaret();
   pushLyric("user", text);
   input.value = "";
   if (!currentWindow) {
-    response.textContent = "视觉预览：文字任务已切换为 Codex 工作态。";
+    setLocalizedText(response, "previewTextWorking");
     setMode("working");
     return;
   }
   if (state.directVoice?.voiceActive) {
-    response.textContent = "已将文字作为用户话语注入当前 Codex Voice 会话。";
+    setLocalizedText(response, "voiceTextInjected");
     try { await invoke("append_codex_voice_text", { text }); }
     catch (error) { failAgentTurn(String(error)); }
     return;
@@ -1302,8 +1419,8 @@ $("#command-form").addEventListener("submit", async (event) => {
         permissionMode,
       });
       localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, state.session.threadId);
-      $("#thread-id").textContent = state.session.threadId;
-      $("#workspace").textContent = state.session.cwd;
+      setPlainText($("#thread-id"), state.session.threadId);
+      setPlainText($("#workspace"), state.session.cwd);
     }
     setMode("working");
     await invoke("send_text", { text });
@@ -1319,7 +1436,7 @@ async function stopAllActivity() {
   triggerCharacterAction("error", 700);
   state.manualStop = true; setMode("stopped");
   state.agentWorking = false;
-  for (const role of ["orchestrator", "developer", "researcher", "reviewer"]) setWorker(role, "Interrupted", false);
+  for (const role of ["orchestrator", "developer", "researcher", "reviewer"]) setWorker(role, "workerInterrupted", false);
   if (!currentWindow) return;
   if (state.directVoice?.voiceActive || peer) {
     try { await stopDirectVoice(); } catch { /* task interruption still continues */ }
@@ -1333,7 +1450,7 @@ function syncPermissionControls() {
     `input[name="permission-mode"][value="${permissionMode}"]`,
   );
   if (input) input.checked = true;
-  $("#permission-mode-label").textContent = permissionLabels[permissionMode];
+  $("#permission-mode-label").textContent = t(permissionLabelKeys[permissionMode]);
 }
 
 async function openSettings() {
@@ -1354,7 +1471,7 @@ function disarmQuit() {
   quitArmed = false;
   quitButton.classList.remove("arming");
   quitButton.textContent = "✕";
-  quitButton.title = "退出 Jarvis";
+  quitButton.title = t("quitJarvis");
   scheduleControlsHide();
 }
 quitButton.addEventListener("click", async () => {
@@ -1363,15 +1480,15 @@ quitButton.addEventListener("click", async () => {
     quitArmed = true;
     revealControls();
     quitButton.classList.add("arming");
-    quitButton.textContent = "确认";
-    quitButton.title = "再次点击确认退出 Jarvis";
+    quitButton.textContent = t("confirm");
+    quitButton.title = t("confirmQuit");
     quitArmTimer = window.setTimeout(disarmQuit, 2600);
     return;
   }
   window.clearTimeout(quitArmTimer);
   quitArmed = false;
   quitButton.disabled = true;
-  response.textContent = "正在关闭 Jarvis…";
+  setLocalizedText(response, "closingJarvis");
   try { await invoke("quit_jarvis"); }
   catch {
     quitButton.disabled = false;
@@ -1392,7 +1509,7 @@ $("#new-thread").addEventListener("click", async () => {
   button.disabled = true;
   state.manualStop = true;
   settings.close();
-  response.textContent = "正在结束当前任务并创建新的 Codex thread…";
+  setLocalizedText(response, "creatingThread");
   try {
     if (state.directVoice?.voiceActive || peer) {
       try { await stopDirectVoice(); } catch { cleanupPeer(); }
@@ -1407,24 +1524,24 @@ $("#new-thread").addEventListener("click", async () => {
     state.session = freshSession;
     state.directVoice = null;
     localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, freshSession.threadId);
-    $("#thread-id").textContent = freshSession.threadId;
-    $("#workspace").textContent = freshSession.cwd;
+    setPlainText($("#thread-id"), freshSession.threadId);
+    setPlainText($("#workspace"), freshSession.cwd);
     userTranscriptBuffer = "";
     assistantTranscriptBuffer = "";
     agentMessageBuffer = "";
     finalizedAgentMessage = "";
     clearConversationHistory();
-    transcript.textContent = "“新开线程”";
-    response.textContent = "新的 Codex thread 已创建。下一次唤醒和文字任务都会进入这个线程。";
-    pushLyric("system", "新线程已创建");
+    setLocalizedText(transcript, "newThreadUtterance");
+    setLocalizedText(response, "freshThreadCreated");
+    pushLyric("system", t("freshThreadLyric"));
     setMode("ready");
-    setWorker("orchestrator", "Fresh thread ready");
+    setWorker("orchestrator", "workerFreshThread");
   } catch (error) {
     try { await invoke("shutdown"); } catch { /* already stopped */ }
     state.session = null;
     state.directVoice = null;
     setMode("degraded");
-    response.textContent = `新建线程失败，原线程仍可续接：${String(error)}`;
+    setLocalizedText(response, "freshThreadFailed", { detail: String(error) });
   } finally {
     button.disabled = false;
     await armWakeListener();
@@ -1439,7 +1556,7 @@ $("#save-settings").addEventListener("click", async () => {
   const nextPermission = selectedPermission ?? permissionMode;
   if (nextWorkspace !== workspace) {
     localStorage.setItem(WORKSPACE_KEY, nextWorkspace);
-    response.textContent = "工作目录已保存，重启 Jarvis 后生效。";
+    setLocalizedText(response, "workspaceSaved");
   }
   if (nextPermission !== permissionMode) {
     state.manualStop = true;
@@ -1455,7 +1572,9 @@ $("#save-settings").addEventListener("click", async () => {
     state.directVoice = null;
     syncPermissionControls();
     setMode("ready");
-    response.textContent = `权限已切换为“${permissionLabels[permissionMode]}”，下一次任务将续接当前 Codex thread。`;
+    setLocalizedText(response, "permissionChanged", () => ({
+      permission: t(permissionLabelKeys[permissionMode]),
+    }));
     await armWakeListener();
   }
   if (currentWindow) {
@@ -1464,7 +1583,7 @@ $("#save-settings").addEventListener("click", async () => {
       await invoke("set_autostart", { enabled: autostartChecked });
       localStorage.setItem(AUTOSTART_KEY, autostartChecked ? "on" : "off");
     } catch (error) {
-      response.textContent = `自启动设置失败：${String(error)}`;
+      setLocalizedText(response, "autostartFailed", { detail: String(error) });
     }
   }
   settings.close();
@@ -1481,16 +1600,18 @@ for (const [selector, approved] of [["#approve", true], ["#deny", false]] as con
   });
 }
 
+await applyLanguage(appLanguage, false);
+
 if (currentWindow) {
   try {
     workspace = localStorage.getItem(WORKSPACE_KEY)
       ?? await invoke<string>("default_workspace");
     localStorage.setItem(WORKSPACE_KEY, workspace);
-    $("#thread-id").textContent = "Not started";
-    $("#workspace").textContent = workspace;
+    setLocalizedText($("#thread-id"), "notStarted");
+    setPlainText($("#workspace"), workspace);
     ($("#workspace-setting") as HTMLInputElement).value = workspace;
     syncPermissionControls();
-    setWorker("orchestrator", "Wake word starting");
+    setWorker("orchestrator", "workerWakeStarting");
     setMode("ready");
     // Apply the manual-start default once, including upgrades that may have
     // inherited the previous automatic opt-in. Settings remain user-controlled.
@@ -1507,61 +1628,64 @@ if (currentWindow) {
       if (microphoneAuthorization !== "authorized") {
         setMode("degraded");
         banner.hidden = false;
-        $("#degraded-copy").textContent =
-          "请在系统设置 → 隐私与安全性 → 麦克风中允许 Jarvis Codex。";
+        setLocalizedText($("#degraded-copy"), "microphonePermission");
       }
     }
     updateVoiceInfo(await invoke<DirectVoice>("direct_voice_status"));
     // A cold wake must release the freshly spawned listener before WebRTC
     // grabs the microphone, so consume it before arming a new one.
     if (await invoke<boolean>("consume_cold_wake")) {
-      transcript.textContent = "“嗨，Jarvis”";
+      setLocalizedText(transcript, "helloJarvis");
     } else {
       await armWakeListener();
     }
-  } catch (error) { setMode("stopped"); response.textContent = `启动失败：${String(error)}`; }
+  } catch (error) {
+    setMode("stopped");
+    setLocalizedText(response, "startupFailed", { detail: String(error) });
+  }
 } else {
-  workspace = "Visual preview · native systems disconnected";
-  $("#thread-id").textContent = "Preview only";
-  $("#workspace").textContent = workspace;
+  workspace = t("previewWorkspace");
+  setLocalizedText($("#thread-id"), "previewOnly");
+  setLocalizedText($("#workspace"), "previewWorkspace");
   ($("#workspace-setting") as HTMLInputElement).value = workspace;
-  $("#wake-auth").textContent = "Preview · not connected";
-  $("#voice-auth").textContent = "Preview · not connected";
-  transcript.textContent = visualPreviewMode === "stopped" ? "“停下”" : "“嗨，Jarvis”";
-  response.textContent = visualPreviewMode === "voice-starting"
-    ? "正在从粒子中重构 Jarvis 核心…"
+  setLocalizedText($("#wake-auth"), "previewDisconnected");
+  setLocalizedText($("#voice-auth"), "previewDisconnected");
+  setLocalizedText(transcript, visualPreviewMode === "stopped" ? "stopUtterance" : "helloJarvis");
+  const previewResponseKey: TranslationKey = visualPreviewMode === "voice-starting"
+    ? "previewForming"
     : visualPreviewMode === "working"
-      ? "Codex 正在执行任务，装甲能量切换为工作态。"
+      ? "previewWorking"
       : visualPreviewMode === "speaking"
-        ? "语音输出正在驱动角色光效与声波。"
+        ? "previewSpeaking"
         : visualPreviewMode === "stopped"
-          ? "所有任务已中断，等待下一次唤醒。"
-          : "Jarvis 视觉系统预览就绪。";
+          ? "previewStopped"
+          : "previewReady";
+  setLocalizedText(response, previewResponseKey);
   setMode(visualPreviewMode);
   if (["acknowledge", "approval", "complete", "error"].includes(previewActionValue ?? "")) {
     window.setTimeout(() => triggerCharacterAction(previewActionValue as CharacterAction, 1800), 180);
   }
-  setWorker("orchestrator", visualPreviewMode === "working" ? "Codex working" : "Visual preview");
+  setWorker("orchestrator", visualPreviewMode === "working" ? "workerWorking" : "workerVisualPreview");
   if (visualPreviewMode === "working") {
-    setWorker("developer", "Working");
+    setWorker("developer", "workerWorking");
   }
   if (["listening", "speaking", "working"].includes(visualPreviewMode)) {
     const previewConversation: Array<[LyricRole, string]> = [
-      ["user", "帮我看看 src 目录最近改了什么"],
-      ["jarvis", "收到。我会检查当前工作树，并按影响范围整理最近的界面变化。"],
-      ["system", "CODEX THREAD CONNECTED // LOCAL WORKSPACE"],
-      ["jarvis", "已经确认窗口控制、托盘交互和角色动画都在同一个视觉运行时中。"],
-      ["user", "当前应用不要设置开机启动，我手动唤醒。"],
-      ["jarvis", "已切换为手动启动策略，旧版本遗留的登录启动状态也会在升级后关闭。"],
-      ["user", "状态栏图标也简洁一点。"],
-      ["jarvis", "状态栏已使用可自动适配明暗模式的单色 J 图标。"],
-      ["user", "现在把聊天记录做成可以滚动查看的透明现实屏。"],
+      ["user", t("previewUserOne")],
+      ["jarvis", t("previewJarvisOne")],
+      ["system", t("previewSystemConnected")],
+      ["jarvis", t("previewJarvisTwo")],
+      ["user", t("previewUserTwo")],
+      ["jarvis", t("previewJarvisThree")],
+      ["user", t("previewUserThree")],
+      ["jarvis", t("previewJarvisFour")],
+      ["user", t("previewUserFour")],
       ["jarvis", visualPreviewMode === "working"
-        ? "正在同步完整会话流，并构建可展开的半透明 HUD 历史界面…"
-        : "会话 HUD 已连接；你可以滚动查看，同时最新消息会继续动态更新。"],
+        ? t("previewJarvisWorking")
+        : t("previewJarvisReady")],
     ];
     for (const [role, text] of previewConversation) pushLyric(role, text);
-    if (visualPreviewMode === "speaking") pushLyric("system", "Codex Voice 已上线，直接对话");
+    if (visualPreviewMode === "speaking") pushLyric("system", t("voiceOnlineLyric"));
   }
   if (previewParams.get("history") === "1") setHistoryOpen(true, false);
   if (previewParams.get("settings") === "1") void openSettings();
@@ -1570,13 +1694,13 @@ if (currentWindow) {
 async function armWakeListener() {
   try {
     state.wake = await invoke<WakeStatus>("arm_wake_listener");
-    $("#wake-auth").textContent = state.wake.ready ? "Local listener ready" : state.wake.authorization;
+    updateWakeStatus(state.wake);
     if (["denied", "restricted"].includes(state.wake.authorization)) {
       setMode("degraded");
       banner.hidden = false;
-      $("#degraded-copy").textContent = "请在系统设置 → 隐私与安全性中允许麦克风和语音识别。";
+      setLocalizedText($("#degraded-copy"), "microphoneAndSpeechPermission");
     }
   } catch (error) {
-    $("#wake-auth").textContent = String(error);
+    setPlainText($("#wake-auth"), String(error));
   }
 }

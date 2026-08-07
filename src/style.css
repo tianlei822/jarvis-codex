@@ -29,6 +29,11 @@
 .settings-section{padding:12px;border:1px solid #194b5b;background:rgba(2,15,21,.42)}
 .settings-section>header{display:flex;justify-content:space-between;margin-bottom:10px;color:#6fa2b4;font-size:10px;letter-spacing:.08em}.settings-section>header b{color:#8ddff2;font:9px Orbitron;letter-spacing:.14em}
 .settings-section .workspace-setting{font-size:11px}.settings-section .workspace-setting input{margin-top:2px}
+.language-setting{margin-bottom:12px}
+.language-switch{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:3px;border:1px solid rgba(58,166,195,.35);background:rgba(1,11,16,.62)}
+.language-switch button{min-height:34px;margin:0;border:1px solid transparent;color:#6f9fab;background:transparent;font:10px Orbitron;letter-spacing:.08em;transition:color .2s,border-color .2s,background .2s,box-shadow .2s}
+.language-switch button[aria-pressed="true"]{color:#d8f8ff;border-color:rgba(92,220,251,.62);background:rgba(39,169,201,.16);box-shadow:inset 0 0 16px rgba(41,190,226,.1)}
+.language-switch button:hover,.language-switch button:focus-visible{color:#bceffa;border-color:rgba(82,205,235,.42);outline:0}
 .autostart-setting{padding:11px 12px;border:1px solid rgba(40,113,135,.52);background:rgba(2,15,21,.52)}
 .autostart-setting span b,.autostart-setting span small{display:block}.autostart-setting span b{color:#dff8ff;font-size:12px}.autostart-setting span small{margin-top:3px;color:#749cab;font-size:10px}
 .settings-note{margin:12px 2px 0;color:#688c99;font-size:11px;line-height:1.55}
@@ -179,7 +184,7 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 .history-entry[data-role="system"] p{color:#b4a98d;font:10px Orbitron;letter-spacing:.1em}
 .history-entry[data-live="true"] p::after{content:"";display:inline-block;width:6px;height:12px;margin-left:5px;background:var(--entry-accent);box-shadow:0 0 8px var(--entry-accent);animation:pulse 1s infinite}
 .history-empty{margin:20vh auto 0;color:#648d9b;text-align:center;font:11px Orbitron;line-height:1.8;letter-spacing:.12em}
-.history-empty span{font-size:8px;color:#426976}
+.history-empty small{font-size:8px;color:#426976}
 .history-jump{
   position:absolute;z-index:6;left:50%;bottom:40px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;
   min-width:148px;padding:8px 12px;border:1px solid rgba(83,221,255,.58);border-radius:18px;cursor:pointer;

@@ -3,8 +3,13 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const frontend = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+const localization = await readFile(new URL("../src/i18n.ts", import.meta.url), "utf8");
 const styles = await readFile(new URL("../src/style.css", import.meta.url), "utf8");
 const backend = await readFile(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+const cargoManifest = await readFile(
+  new URL("../src-tauri/Cargo.toml", import.meta.url),
+  "utf8",
+);
 const wakeHelper = await readFile(
   new URL("../src-tauri/wake-helper/JarvisWakeListener.swift", import.meta.url),
   "utf8",
@@ -86,7 +91,7 @@ test("user can create a fresh Codex thread without deleting history", () => {
   assert.match(frontend, /threadId:\s*null/);
   assert.match(frontend, /invoke<Session>\("start_jarvis"/);
   assert.match(frontend, /freshSession\.threadId/);
-  assert.match(frontend, /原线程仍保留在 Codex 历史记录中/);
+  assert.match(localization, /原线程仍保留在 Codex 历史记录中/);
 });
 
 test("conversation history streams into a scrollable holographic HUD", () => {
@@ -153,6 +158,39 @@ test("macOS runs without a Dock icon and exposes tray quick commands", () => {
   assert.match(frontend, /listen\("jarvis-tray-settings"/);
   assert.match(frontend, /async function stopAllActivity/);
   assert.match(frontend, /async function openSettings/);
+});
+
+test("Command+J globally raises Jarvis without starting Voice", () => {
+  assert.match(cargoManifest, /tauri-plugin-global-shortcut\s*=\s*"2\.3\.2"/);
+  assert.match(backend, /Shortcut::new\(Some\(Modifiers::SUPER\), Code::KeyJ\)/);
+  assert.match(backend, /event\.state\(\) == ShortcutState::Pressed/);
+  assert.match(backend, /shortcut\.matches\(Modifiers::SUPER, Code::KeyJ\)/);
+  assert.match(backend, /shortcut\.matches[\s\S]*raise_jarvis_window\(app\)/);
+});
+
+test("language setting keeps the renderer and status-bar menu in sync", () => {
+  assert.match(frontend, /from "\.\/i18n"/);
+  assert.match(frontend, /class="language-switch"/);
+  assert.match(frontend, /data-language="zh"/);
+  assert.match(frontend, /data-language="en"/);
+  assert.match(frontend, /localStorage\.setItem\(LANGUAGE_KEY, language\)/);
+  assert.match(frontend, /const localizedRuntimeCopy = new Map/);
+  assert.match(frontend, /function setLocalizedText/);
+  assert.match(frontend, /function refreshLocalizedRuntimeCopy/);
+  assert.match(frontend, /refreshLocalizedRuntimeCopy\(\)/);
+  assert.match(frontend, /invoke\("set_app_language", \{ language \}\)/);
+  assert.match(backend, /fn set_app_language/);
+  assert.match(backend, /fn localized_text/);
+  assert.match(backend, /APP_LANGUAGE_ENGLISH\.store\(matches!\(language, AppLanguage::En\)/);
+  assert.match(backend, /tray_menu_items/);
+  assert.match(backend, /\.set_text\(copy\.toggle\)/);
+  assert.match(backend, /localized_text\(\s*"无法更新状态栏语言"/);
+  assert.match(styles, /\.language-switch\{[^}]*display:grid/);
+  assert.match(localization, /export const LANGUAGE_KEY = "jarvis\.language"/);
+  assert.match(localization, /locale\.toLowerCase\(\)\.startsWith\("zh"\)/);
+  assert.match(localization, /settings: "设置"/);
+  assert.match(localization, /settings: "Settings"/);
+  assert.doesNotMatch(frontend.replaceAll("中文", ""), /[\u4e00-\u9fff]/);
 });
 
 test("permission profiles are persisted and mapped by the trusted backend", () => {

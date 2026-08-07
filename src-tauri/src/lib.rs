@@ -19,6 +19,16 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+static APP_LANGUAGE_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+fn localized_text(zh: &'static str, en: &'static str) -> &'static str {
+    if APP_LANGUAGE_ENGLISH.load(Ordering::SeqCst) {
+        en
+    } else {
+        zh
+    }
+}
+
 struct AppState {
     runtime: Mutex<Option<Arc<CodexRuntime>>>,
     cold_wake_pending: AtomicBool,
@@ -28,6 +38,87 @@ struct AppState {
     wake_supervisor_running: AtomicBool,
     wake_pid: AtomicU32,
     wake_authorization: RwLock<String>,
+    tray_menu_items: std::sync::Mutex<Option<TrayMenuItems>>,
+}
+
+#[derive(Clone)]
+struct TrayMenuItems {
+    toggle: tauri::menu::MenuItem<tauri::Wry>,
+    wake: tauri::menu::MenuItem<tauri::Wry>,
+    stop: tauri::menu::MenuItem<tauri::Wry>,
+    settings: tauri::menu::MenuItem<tauri::Wry>,
+    quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AppLanguage {
+    Zh,
+    En,
+}
+
+struct TrayMenuCopy {
+    toggle: &'static str,
+    wake: &'static str,
+    stop: &'static str,
+    settings: &'static str,
+    quit: &'static str,
+}
+
+fn tray_menu_copy(language: AppLanguage) -> TrayMenuCopy {
+    match language {
+        AppLanguage::Zh => TrayMenuCopy {
+            toggle: "显示 / 隐藏 Jarvis",
+            wake: "唤醒并开始对话",
+            stop: "停止当前任务",
+            settings: "设置…",
+            quit: "退出 Jarvis",
+        },
+        AppLanguage::En => TrayMenuCopy {
+            toggle: "Show / Hide Jarvis",
+            wake: "Wake and start conversation",
+            stop: "Stop current task",
+            settings: "Settings…",
+            quit: "Quit Jarvis",
+        },
+    }
+}
+
+#[tauri::command]
+fn set_app_language(language: AppLanguage, state: State<'_, AppState>) -> Result<(), String> {
+    APP_LANGUAGE_ENGLISH.store(matches!(language, AppLanguage::En), Ordering::SeqCst);
+    let copy = tray_menu_copy(language);
+    let items = state.tray_menu_items.lock().map_err(|_| {
+        localized_text(
+            "无法更新状态栏语言",
+            "Unable to update the status-bar language",
+        )
+        .to_owned()
+    })?;
+    let Some(items) = items.as_ref() else {
+        return Ok(());
+    };
+    items
+        .toggle
+        .set_text(copy.toggle)
+        .map_err(|error| error.to_string())?;
+    items
+        .wake
+        .set_text(copy.wake)
+        .map_err(|error| error.to_string())?;
+    items
+        .stop
+        .set_text(copy.stop)
+        .map_err(|error| error.to_string())?;
+    items
+        .settings
+        .set_text(copy.settings)
+        .map_err(|error| error.to_string())?;
+    items
+        .quit
+        .set_text(copy.quit)
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -43,8 +134,13 @@ async fn request_microphone_permission() -> Result<String, String> {
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
     use std::sync::Mutex as StdMutex;
 
-    let media_type =
-        unsafe { AVMediaTypeAudio }.ok_or_else(|| "macOS 未提供音频授权类型".to_owned())?;
+    let media_type = unsafe { AVMediaTypeAudio }.ok_or_else(|| {
+        localized_text(
+            "macOS 未提供音频授权类型",
+            "macOS did not provide the audio authorization media type",
+        )
+        .to_owned()
+    })?;
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
     match status {
         AVAuthorizationStatus::Authorized => return Ok("authorized".to_owned()),
@@ -68,9 +164,13 @@ async fn request_microphone_permission() -> Result<String, String> {
             AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &completion);
         }
     }
-    let granted = receiver
-        .await
-        .map_err(|_| "macOS 麦克风授权回调中断".to_owned())?;
+    let granted = receiver.await.map_err(|_| {
+        localized_text(
+            "macOS 麦克风授权回调中断",
+            "The macOS microphone authorization callback was interrupted",
+        )
+        .to_owned()
+    })?;
     Ok(if granted { "authorized" } else { "denied" }.to_owned())
 }
 
@@ -214,10 +314,24 @@ impl CodexRuntime {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| format!("无法启动 codex app-server：{error}"))?;
-        let writer = child.stdin.take().ok_or("无法连接 Codex stdin")?;
-        let stdout = child.stdout.take().ok_or("无法连接 Codex stdout")?;
-        let stderr = child.stderr.take().ok_or("无法连接 Codex stderr")?;
+            .map_err(|error| {
+                format!(
+                    "{}: {error}",
+                    localized_text(
+                        "无法启动 codex app-server",
+                        "Could not start codex app-server"
+                    )
+                )
+            })?;
+        let writer = child.stdin.take().ok_or_else(|| {
+            localized_text("无法连接 Codex stdin", "Could not connect to Codex stdin").to_owned()
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            localized_text("无法连接 Codex stdout", "Could not connect to Codex stdout").to_owned()
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            localized_text("无法连接 Codex stderr", "Could not connect to Codex stderr").to_owned()
+        })?;
         let runtime = Arc::new(Self {
             writer: Mutex::new(writer),
             child: Mutex::new(child),
@@ -344,12 +458,20 @@ impl CodexRuntime {
             return Err(error);
         }
         match timeout(Duration::from_secs(90), receiver).await {
-            Ok(result) => result.map_err(|_| format!("{method} 响应通道关闭"))?,
+            Ok(result) => result.map_err(|_| {
+                format!(
+                    "{method}: {}",
+                    localized_text("响应通道关闭", "response channel closed")
+                )
+            })?,
             Err(_) => {
                 // Drop the pending entry so a late or missing response cannot
                 // accumulate stale senders in the map.
                 self.pending.lock().await.remove(&id);
-                Err(format!("{method} 响应超时"))
+                Err(format!(
+                    "{method}: {}",
+                    localized_text("响应超时", "response timed out")
+                ))
             }
         }
     }
@@ -360,11 +482,13 @@ impl CodexRuntime {
     }
 
     async fn thread(&self) -> Result<String, String> {
-        self.thread_id
-            .read()
-            .await
-            .clone()
-            .ok_or("Jarvis 尚未连接 Codex 线程".to_owned())
+        self.thread_id.read().await.clone().ok_or_else(|| {
+            localized_text(
+                "Jarvis 尚未连接 Codex 线程",
+                "Jarvis is not connected to a Codex thread",
+            )
+            .to_owned()
+        })
     }
 }
 
@@ -395,17 +519,22 @@ fn codex_binary_path(app: &AppHandle) -> Result<PathBuf, String> {
         .into_iter()
         .find(|path| path.is_file())
         .ok_or_else(|| {
-            "未找到 Codex 可执行文件；请安装 Codex，或设置 JARVIS_CODEX_BIN。".to_owned()
+            localized_text(
+                "未找到 Codex 可执行文件；请安装 Codex，或设置 JARVIS_CODEX_BIN。",
+                "Codex executable not found. Install Codex or set JARVIS_CODEX_BIN.",
+            )
+            .to_owned()
         })
 }
 
 async fn runtime(state: &State<'_, AppState>) -> Result<Arc<CodexRuntime>, String> {
-    state
-        .runtime
-        .lock()
-        .await
-        .clone()
-        .ok_or("Jarvis runtime 尚未启动".to_owned())
+    state.runtime.lock().await.clone().ok_or_else(|| {
+        localized_text(
+            "Jarvis runtime 尚未启动",
+            "The Jarvis runtime has not started",
+        )
+        .to_owned()
+    })
 }
 
 async fn direct_voice_info(state: &State<'_, AppState>) -> DirectVoiceInfo {
@@ -450,7 +579,7 @@ fn wake_helper_path(app: &AppHandle) -> Result<PathBuf, String> {
     if development.exists() {
         return Ok(development);
     }
-    Err("Jarvis 唤醒监听器未找到".to_owned())
+    Err(localized_text("Jarvis 唤醒监听器未找到", "Jarvis wake listener not found").to_owned())
 }
 
 fn host_app_bundle_path(app: &AppHandle) -> Option<PathBuf> {
@@ -502,7 +631,13 @@ fn start_wake_supervisor(app: AppHandle) {
                 std::env::temp_dir().join(format!("jarvis-wake-{}.jsonl", std::process::id()));
             let _ = fs::remove_file(&event_file);
             if let Err(error) = fs::write(&event_file, "") {
-                *state.wake_authorization.write().await = format!("无法创建唤醒事件通道：{error}");
+                *state.wake_authorization.write().await = format!(
+                    "{}: {error}",
+                    localized_text(
+                        "无法创建唤醒事件通道",
+                        "Could not create the wake event channel"
+                    )
+                );
                 break;
             }
             if !state.wake_enabled.load(Ordering::SeqCst) {
@@ -530,8 +665,10 @@ fn start_wake_supervisor(app: AppHandle) {
             {
                 Ok(child) => child,
                 Err(error) => {
-                    *state.wake_authorization.write().await =
-                        format!("无法启动唤醒监听器：{error}");
+                    *state.wake_authorization.write().await = format!(
+                        "{}: {error}",
+                        localized_text("无法启动唤醒监听器", "Could not start the wake listener")
+                    );
                     break;
                 }
             };
@@ -703,7 +840,15 @@ fn default_workspace() -> Result<String, String> {
             return path
                 .canonicalize()
                 .map(|value| value.to_string_lossy().into_owned())
-                .map_err(|error| format!("无法读取 JARVIS_WORKSPACE：{error}"));
+                .map_err(|error| {
+                    format!(
+                        "{}: {error}",
+                        localized_text(
+                            "无法读取 JARVIS_WORKSPACE",
+                            "Could not read JARVIS_WORKSPACE"
+                        )
+                    )
+                });
         }
     }
     if let Ok(home) = std::env::var("HOME") {
@@ -714,17 +859,36 @@ fn default_workspace() -> Result<String, String> {
     }
     std::env::current_dir()
         .map(|value| value.to_string_lossy().into_owned())
-        .map_err(|error| format!("无法确定默认工作目录：{error}"))
+        .map_err(|error| {
+            format!(
+                "{}: {error}",
+                localized_text(
+                    "无法确定默认工作目录",
+                    "Could not determine the default workspace"
+                )
+            )
+        })
 }
 
 fn validated_workspace(cwd: &str) -> Result<String, String> {
     let path = PathBuf::from(cwd);
     if !path.is_dir() {
-        return Err(format!("工作目录不存在或不是文件夹：{cwd}"));
+        return Err(format!(
+            "{}: {cwd}",
+            localized_text(
+                "工作目录不存在或不是文件夹",
+                "Workspace does not exist or is not a directory"
+            )
+        ));
     }
     path.canonicalize()
         .map(|value| value.to_string_lossy().into_owned())
-        .map_err(|error| format!("无法读取工作目录：{error}"))
+        .map_err(|error| {
+            format!(
+                "{}: {error}",
+                localized_text("无法读取工作目录", "Could not read the workspace")
+            )
+        })
 }
 
 async fn terminate_runtime(state: &AppState) -> Result<(), String> {
@@ -791,7 +955,7 @@ async fn ensure_runtime(
     let thread_id = started
         .pointer("/thread/id")
         .and_then(Value::as_str)
-        .ok_or("Codex 未返回 threadId")?
+        .ok_or_else(|| localized_text("Codex 未返回 threadId", "Codex did not return threadId"))?
         .to_owned();
     *runtime.thread_id.write().await = Some(thread_id.clone());
     *state.runtime.lock().await = Some(runtime.clone());
@@ -822,7 +986,7 @@ async fn start_codex_voice(
     voice: Option<String>,
 ) -> Result<DirectVoiceInfo, String> {
     if !sdp.starts_with("v=0") {
-        return Err("WebRTC SDP offer 无效".to_owned());
+        return Err(localized_text("WebRTC SDP offer 无效", "Invalid WebRTC SDP offer").to_owned());
     }
     let runtime = ensure_runtime(app, &state, &cwd, thread_id.as_deref(), permission_mode).await?;
     let thread_id = runtime.thread().await?;
@@ -860,7 +1024,10 @@ async fn start_codex_voice(
     }
     if let Err(error) = runtime.request("thread/realtime/start", params).await {
         *runtime.voice_phase.write().await = "error".to_owned();
-        return Err(format!("Codex Voice V3 启动失败：{error}"));
+        return Err(format!(
+            "{}: {error}",
+            localized_text("Codex Voice V3 启动失败", "Could not start Codex Voice V3")
+        ));
     }
     Ok(direct_voice_info(&state).await)
 }
@@ -886,11 +1053,13 @@ async fn stop_codex_voice(state: State<'_, AppState>) -> Result<DirectVoiceInfo,
 async fn append_codex_voice_text(state: State<'_, AppState>, text: String) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("Voice 文本不能为空".to_owned());
+        return Err(localized_text("Voice 文本不能为空", "Voice text cannot be empty").to_owned());
     }
     let runtime = runtime(&state).await?;
     if !runtime.voice_active.load(Ordering::SeqCst) {
-        return Err("Codex Voice 尚未连接".to_owned());
+        return Err(
+            localized_text("Codex Voice 尚未连接", "Codex Voice is not connected").to_owned(),
+        );
     }
     let thread_id = runtime.thread().await?;
     runtime
@@ -994,7 +1163,11 @@ async fn resolve_server_request(
         .await
         .remove(&rpc_id_key(&request_id))
     {
-        return Err("未知或已处理的审批请求".to_owned());
+        return Err(localized_text(
+            "未知或已处理的审批请求",
+            "Unknown or already resolved approval request",
+        )
+        .to_owned());
     }
     runtime.write(&json!({"id": request_id, "result": {"decision": if approved {"accept"} else {"decline"}}})).await
 }
@@ -1047,6 +1220,7 @@ pub fn run() {
             wake_supervisor_running: AtomicBool::new(false),
             wake_pid: AtomicU32::new(0),
             wake_authorization: RwLock::new("notDetermined".to_owned()),
+            tray_menu_items: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             direct_voice_status,
@@ -1067,7 +1241,8 @@ pub fn run() {
             shutdown,
             quit_jarvis,
             autostart_enabled,
-            set_autostart
+            set_autostart,
+            set_app_language
         ])
         .setup(move |app| {
             use tauri::{
@@ -1075,6 +1250,8 @@ pub fn run() {
                 tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
             };
             use tauri_plugin_autostart::MacosLauncher;
+            #[cfg(target_os = "macos")]
+            use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
             app.handle().plugin(tauri_plugin_autostart::init(
                 MacosLauncher::LaunchAgent,
                 Some(vec!["--background"]),
@@ -1086,6 +1263,23 @@ pub fn run() {
             // removes the Dock icon; the tray is the way back to the window.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            #[cfg(target_os = "macos")]
+            {
+                let summon_shortcut = Shortcut::new(Some(Modifiers::SUPER), Code::KeyJ);
+                app.handle().plugin(
+                    tauri_plugin_global_shortcut::Builder::new()
+                        .with_shortcut(summon_shortcut)?
+                        .with_handler(|app, shortcut, event| {
+                            if event.state() == ShortcutState::Pressed
+                                && shortcut.matches(Modifiers::SUPER, Code::KeyJ)
+                            {
+                                raise_jarvis_window(app);
+                            }
+                        })
+                        .build(),
+                )?;
+            }
 
             let toggle_item =
                 MenuItem::with_id(app, "tray-toggle", "显示 / 隐藏 Jarvis", true, None::<&str>)?;
@@ -1108,6 +1302,15 @@ pub fn run() {
                     &quit_item,
                 ],
             )?;
+            if let Ok(mut menu_items) = app.state::<AppState>().tray_menu_items.lock() {
+                *menu_items = Some(TrayMenuItems {
+                    toggle: toggle_item.clone(),
+                    wake: wake_item.clone(),
+                    stop: stop_item.clone(),
+                    settings: settings_item.clone(),
+                    quit: quit_item.clone(),
+                });
+            }
             let tray_icon = tauri::include_image!("./icons/tray-template.png");
             let tray_builder = TrayIconBuilder::new()
                 .icon(tray_icon)
