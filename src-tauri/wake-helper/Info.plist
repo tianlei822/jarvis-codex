@@ -9,7 +9,7 @@
   <key>CFBundleIdentifier</key>
   <string>com.bigguan.jarvis-codex.wake-listener</string>
   <key>CFBundleIconFile</key>
-  <string>JarvisWakeListener</string>
+  <string>icon.icns</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>

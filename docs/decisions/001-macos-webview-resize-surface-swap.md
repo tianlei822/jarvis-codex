@@ -47,17 +47,22 @@ owner for the handoff:
    then requests a second WKWebView snapshot at the target viewport. Its
    completion callback is the post-resize render barrier; it remains reliable
    when an occluded WebView suspends `requestAnimationFrame`.
-5. The target-snapshot callback restores the original WebView alpha to `1` and
-   removes the source snapshot overlay in the same main-thread transaction. A
-   1.2-second timeout restores the WebView and removes the overlay instead of
-   leaving the application permanently transparent.
+5. The target-snapshot callback primes the original WebView at `0.01` alpha
+   behind the still-visible source snapshot. The non-zero alpha makes
+   WindowServer commit the target live surface, while keeping an old surface
+   visually negligible through the snapshot's transparent pixels. The host
+   retains this prime for 50 milliseconds (three 60 Hz compositor frames),
+   restores full WebView alpha, then removes the overlay on the main thread. A
+   1.2-second target-snapshot timeout restores the WebView and removes the
+   overlay instead of leaving the application permanently transparent.
 
 Two invariants govern the sequence:
 
-- an old WKWebView IOSurface is never visible with the new native frame;
+- an old WKWebView IOSurface is never visibly exposed with the new native frame;
 - the independent native snapshot owns the visible pixels while the original
-  WKWebView is transparent and during its replacement paints, so there is no
-  desktop-colored blank gap.
+  WKWebView is transparent and preserves the intended scene while the live
+  surface is primed at 1% alpha, so neither stale content nor a desktop-colored
+  blank gap can appear.
 
 If WebKit cannot produce or install the source snapshot, the host refuses to
 conceal or resize the original window. If the target snapshot callback fails
@@ -101,9 +106,11 @@ looks like a short stall.
 ## Consequences
 
 - Scene resize has an explicit source-snapshot, conceal, atomic-resize,
-  target-snapshot, reveal protocol. Concealment applies to the WebView rather
-  than its containing window, but correctness does not assume that an occluded
-  renderer continues delivering animation frames.
+  target-snapshot, low-alpha-prime, covered-reveal protocol. Concealment applies
+  to the WebView rather than its containing window, but correctness does not
+  assume that an occluded renderer continues delivering animation frames, that
+  a completed target snapshot makes WindowServer's live IOSurface current
+  immediately, or that transparent snapshot pixels occlude the WebView below.
 - The handoff adds one short-lived `NSWindow` and one software snapshot per
   scene resize. Jarvis uses DOM, CSS, images, and a 2D canvas; it does not rely
   on snapshot-hostile video or WebGL content.
@@ -122,11 +129,20 @@ frames (about 57.7 FPS, with a 120 FPS nominal timebase). Raw-frame inspection
 of both directions found no stale-size scene, duplicate Jarvis image, black
 rectangle, or desktop-colored gap.
 
-The later target-snapshot barrier was verified live in both directions after
-an occluded transparent WebView exposed suspended animation-frame callbacks.
-A new screen-composited recording for that revision has not yet been accepted.
-Any change to the bridge must repeat the recording for both directions and
-inspect every captured frame before compositor-level verification is complete.
+The target-snapshot-only covered reveal was rejected by a 50.005-second,
+2,845-frame screen-composited recording: the second shrink exposed a stale
+Jarvis fragment at the right edge in frame 2,569 even after a 50-millisecond
+delay. This proved that transparent snapshot pixels did not occlude a fully
+revealed WebView.
+
+The low-alpha prime was then exercised in the latest signed release through a
+60.005-second, 3,398-frame screen-composited recording (about 56.6 FPS). Every
+frame from 2,498–2,585 around shrink and its handoff, and frames 2,868–2,931
+around expand and its handoff, was inspected. Neither direction exposed stale
+or duplicate Jarvis content, a black rectangle, or a desktop-colored gap.
+Future changes to the bridge must repeat this recording for both directions and
+inspect every transition and handoff frame before compositor-level verification
+is complete.
 
 ## References
 

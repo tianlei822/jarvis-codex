@@ -11,7 +11,8 @@ signing_identity=${APPLE_SIGNING_IDENTITY:--}
 
 mkdir -p "$binary_dir" "$resource_dir"
 cp "$helper_dir/Info.plist" "$app_dir/Contents/Info.plist"
-cp "$project_dir/src-tauri/icons/icon.icns" "$resource_dir/JarvisWakeListener.icns"
+rm -f "$resource_dir/JarvisWakeListener.icns"
+cp "$project_dir/src-tauri/icons/icon.icns" "$resource_dir/icon.icns"
 /usr/bin/swiftc \
   -O \
   -framework AppKit \

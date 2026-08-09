@@ -75,12 +75,13 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 .shell[data-scene-transition] .helmet-scan{animation-play-state:paused}
 .character-rig{position:absolute;inset:0;margin:auto;width:var(--rig-width);height:var(--rig-height);display:flex;align-items:center;justify-content:center;z-index:10;border-radius:44%;transform:none;animation:minimal-character-float 5.5s ease-in-out infinite}
 .helmet-character{position:relative;z-index:2;height:100%;width:auto;max-width:100%;object-fit:contain;filter:saturate(1.08) contrast(1.1) drop-shadow(0 0 18px rgba(var(--rgb),calc(.28 + var(--voice-glow) * .42))) drop-shadow(0 0 54px rgba(var(--rgb),.22));transform:scale(var(--voice-pulse));transform-origin:center;transition:filter .28s,transform .1s linear}
-.eye-system{position:absolute;left:50%;top:50%;z-index:5;height:100%;aspect-ratio:2/3;pointer-events:none;transform:translate(-50%,-50%) scale(var(--voice-pulse));transform-origin:center;transition:filter .28s,opacity .28s;mix-blend-mode:normal}
-.jarvis-eye{position:absolute;top:49.6%;width:19.1%;height:3.8%;overflow:hidden;background:transparent;opacity:1}
-.jarvis-eye::before{content:"";position:absolute;inset:10% 6% 14%;z-index:1;background:rgb(var(--eye-rgb));mix-blend-mode:hue;-webkit-mask-image:radial-gradient(ellipse at 50% 54%,#000 0 52%,rgba(0,0,0,.72) 72%,transparent 100%);mask-image:radial-gradient(ellipse at 50% 54%,#000 0 52%,rgba(0,0,0,.72) 72%,transparent 100%);opacity:calc(.56 + var(--voice-glow) * .14);transition:background .34s,opacity .2s}
+.eye-system{position:absolute;left:50%;top:50%;z-index:5;height:100%;aspect-ratio:2/3;pointer-events:none;transform:translate(-50%,-50%) scale(var(--voice-pulse));transform-origin:center;transition:filter .28s,opacity .28s,transform .1s linear;mix-blend-mode:normal}
+.jarvis-eye{position:absolute;top:48.2422%;height:3.9063%;overflow:hidden;background:transparent;opacity:1}
+.jarvis-eye::before{content:"";position:absolute;inset:0;z-index:1;background:rgb(var(--eye-rgb));mix-blend-mode:hue;-webkit-mask-image:radial-gradient(ellipse at 50% 54%,#000 0 52%,rgba(0,0,0,.72) 72%,transparent 100%);mask-image:radial-gradient(ellipse at 50% 54%,#000 0 52%,rgba(0,0,0,.72) 72%,transparent 100%);opacity:calc(.56 + var(--voice-glow) * .14);transition:background .34s,opacity .2s}
 .jarvis-eye::after{content:"";position:absolute;inset:-10% -2% -8%;z-index:2;background:linear-gradient(180deg,rgba(2,8,12,.98),rgba(7,24,31,.96));transform:scaleY(0);transform-origin:50% 0;animation:eye-blink 7.4s cubic-bezier(.28,.02,.25,1) infinite}
-.eye-left{left:22.9%;clip-path:polygon(0 4%,69% 33%,100% 57%,86% 92%,17% 76%,6% 48%)}
-.eye-right{right:22.9%;clip-path:polygon(0 57%,31% 33%,100% 4%,94% 48%,83% 76%,14% 92%)}
+/* Measured from the asymmetric eye cores in the 1024 x 1536 source asset. */
+.eye-left{left:24.8047%;width:13.1836%;clip-path:polygon(1.48% 0,0 16.67%,16.3% 68.3%,91.1% 98.3%,99.3% 83.3%)}
+.eye-right{right:25.1953%;width:13.0859%;clip-path:polygon(98.5% 0,0 85%,4.5% 98.3%,68.7% 78.3%,88.8% 50%)}
 .shell[data-mode=working] .jarvis-eye::before{animation:eye-work-pulse 1.15s ease-in-out infinite}
 .shell[data-mode=listening] .jarvis-eye::before{animation:eye-listen-pulse 1.8s ease-in-out infinite}
 .shell[data-mode=speaking] .eye-system{filter:brightness(calc(.95 + var(--voice-glow) * .42))}

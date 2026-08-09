@@ -202,9 +202,11 @@ test("Jarvis eyes blink and change energy color with the interaction state", () 
     /\.shell\{[^}]*--eye-rgb:/,
     /\.shell\[data-mode=working\]\{[^}]*--eye-rgb:255,155,47/,
     /\.shell\[data-mode=stopped\]\{[^}]*--eye-rgb:255,73,62/,
-    /\.eye-system\{[^}]*mix-blend-mode:normal/,
-    /\.jarvis-eye\{[^}]*top:49\.6%[^}]*width:19\.1%[^}]*height:3\.8%[^}]*background:transparent/,
-    /\.jarvis-eye::before\{[^}]*inset:10% 6% 14%[^}]*background:rgb\(var\(--eye-rgb\)\)[^}]*mix-blend-mode:hue[^}]*mask-image:radial-gradient/,
+    /\.eye-system\{[^}]*transition:filter \.28s,opacity \.28s,transform \.1s linear[^}]*mix-blend-mode:normal/,
+    /\.jarvis-eye\{[^}]*top:48\.2422%[^}]*height:3\.9063%[^}]*background:transparent/,
+    /\.jarvis-eye::before\{[^}]*inset:0[^}]*background:rgb\(var\(--eye-rgb\)\)[^}]*mix-blend-mode:hue[^}]*mask-image:radial-gradient/,
+    /\.eye-left\{[^}]*left:24\.8047%[^}]*width:13\.1836%[^}]*clip-path:polygon\(1\.48% 0,0 16\.67%,16\.3% 68\.3%,91\.1% 98\.3%,99\.3% 83\.3%\)/,
+    /\.eye-right\{[^}]*right:25\.1953%[^}]*width:13\.0859%[^}]*clip-path:polygon\(98\.5% 0,0 85%,4\.5% 98\.3%,68\.7% 78\.3%,88\.8% 50%\)/,
     /\.jarvis-eye::after\{[^}]*background:linear-gradient\(180deg,rgba\(2,8,12,\.98\),rgba\(7,24,31,\.96\)\)[^}]*animation:eye-blink/,
     /\.shell\.is-forming \.eye-system\{[^}]*animation:eye-system-materialize 3\.2s[^}]*both/,
     /@keyframes eye-blink/,
@@ -304,8 +306,11 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
     /fn settle_scene_window/,
     /fn finish_scene_window_resize/,
     /finished_webview\.takeSnapshotWithConfiguration_completionHandler/,
-    /webview\.setAlphaValue\(1\.0\)/,
+    /const SCENE_LIVE_SURFACE_PRIME_ALPHA: f64 = 0\.01/,
+    /const SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS: u64 = 50/,
     /hide_scene_snapshot_overlay\(\)/,
+    /primed_webview\.setAlphaValue\(SCENE_LIVE_SURFACE_PRIME_ALPHA\);\s*if let Ok\(mut sender\) = finished_tx\.lock\(\)/,
+    /tokio::time::sleep\(Duration::from_millis\(\s*SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS\s*,?\s*\)\)\s*\.await;[\s\S]*?set_scene_webview_alpha\(&window, 1\.0\)\.await\?;[\s\S]*?app\.run_on_main_thread\(move \|\| \{\s*hide_scene_snapshot_overlay\(\)/,
     /let mode = if state\.compact_scene\.load\(Ordering::SeqCst\) \{\s*SceneMode::Compact\s*\} else \{\s*SceneMode::Full\s*\}/,
     /let \(settled_tx, settled_rx\) = oneshot::channel::<Result<\(\), String>>\(\)/,
     /resize_scene_window\(&app_handle, mode\)/,
@@ -348,6 +353,7 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
   assert.doesNotMatch(backend, /window\.center\(\)/);
   assert.doesNotMatch(backend, /animate_scene_window|SCENE_FRAME_INTERVAL_NS|scene_transition_ease|interpolate_scene_frame|MissedTickBehavior|scene_animation_generation/);
   assert.doesNotMatch(backend, /setFrame_display\(frame, false\)/);
+  assert.doesNotMatch(backend, /revealed_webview\.setAlphaValue\(1\.0\)/);
   assert.equal(backend.match(/setFrame_display/g)?.length, 1);
   assert.equal(backend.match(/takeSnapshotWithConfiguration_completionHandler/g)?.length, 2);
   assert.match(cargoManifest, /objc2-app-kit[^\n]*features = \[[^\]]*"NSImage"[^\]]*"NSImageView"[^\]]*"NSView"[^\]]*"NSWindow"/);
@@ -431,12 +437,13 @@ test("the app and audio listener share a simple Jarvis line icon", () => {
   assert.equal(appIcon.readUInt32BE(16), 512);
   assert.equal(appIcon.readUInt32BE(20), 512);
   assertMatches(wakeHelperInfo, [
-    /<key>CFBundleIconFile<\/key>\s*<string>JarvisWakeListener<\/string>/,
+    /<key>CFBundleIconFile<\/key>\s*<string>icon\.icns<\/string>/,
   ]);
   assertMatches(wakeBuildScript, [
     /resource_dir="\$app_dir\/Contents\/Resources"/,
     /mkdir -p "\$binary_dir" "\$resource_dir"/,
-    /cp "\$project_dir\/src-tauri\/icons\/icon\.icns" "\$resource_dir\/JarvisWakeListener\.icns"/,
+    /rm -f "\$resource_dir\/JarvisWakeListener\.icns"/,
+    /cp "\$project_dir\/src-tauri\/icons\/icon\.icns" "\$resource_dir\/icon\.icns"/,
   ]);
 });
 
