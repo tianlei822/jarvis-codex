@@ -3,13 +3,27 @@ import AVFoundation
 import Foundation
 import Speech
 
+private final class AudioFrameGate {
+    private let lock = NSLock()
+    private var opened = false
+
+    func openOnce() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !opened else { return false }
+        opened = true
+        return true
+    }
+}
+
 final class WakeListener {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var hasWoken = false
     private var recognitionGeneration = 0
+    private var readyGeneration = 0
     private var restartWorkItem: DispatchWorkItem?
     private var healthCheckWorkItem: DispatchWorkItem?
     private var configurationObserver: NSObjectProtocol?
@@ -52,6 +66,10 @@ final class WakeListener {
         } else {
             hostApp = nil
         }
+        observeAudioEngineConfiguration()
+    }
+
+    private func observeAudioEngineConfiguration() {
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: audioEngine,
@@ -60,6 +78,15 @@ final class WakeListener {
             guard let self, self.task != nil else { return }
             self.scheduleRecognitionRestart()
         }
+    }
+
+    private func replaceAudioEngine() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        audioEngine = AVAudioEngine()
+        observeAudioEngineConfiguration()
     }
 
     deinit {
@@ -119,6 +146,7 @@ final class WakeListener {
         restartWorkItem = nil
         healthCheckWorkItem?.cancel()
         healthCheckWorkItem = nil
+        replaceAudioEngine()
         recognitionGeneration += 1
         let generation = recognitionGeneration
         let input = audioEngine.inputNode
@@ -142,8 +170,13 @@ final class WakeListener {
         self.request = request
 
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        let audioFrameGate = AudioFrameGate()
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             request.append(buffer)
+            guard buffer.frameLength > 0, audioFrameGate.openOnce() else { return }
+            DispatchQueue.main.async {
+                self?.markAudioReady(for: generation)
+            }
         }
 
         do {
@@ -186,8 +219,19 @@ final class WakeListener {
                 }
             }
         }
-        emit(["type": "ready"])
         scheduleRecognitionHealthCheck(for: generation)
+    }
+
+    private func markAudioReady(for generation: Int) {
+        guard
+            !hasWoken,
+            generation == recognitionGeneration,
+            audioEngine.isRunning,
+            task != nil
+        else { return }
+        if readyGeneration == generation { return }
+        readyGeneration = generation
+        emit(["type": "ready"])
     }
 
     private func scheduleRecognitionHealthCheck(for generation: Int) {
@@ -198,7 +242,11 @@ final class WakeListener {
                 !self.hasWoken,
                 generation == self.recognitionGeneration
             else { return }
-            guard self.audioEngine.isRunning, let task = self.task else {
+            guard
+                self.readyGeneration == generation,
+                self.audioEngine.isRunning,
+                let task = self.task
+            else {
                 self.scheduleRecognitionRestart()
                 return
             }
@@ -246,7 +294,6 @@ final class WakeListener {
         task?.cancel()
         request = nil
         task = nil
-        audioEngine.reset()
     }
 
     private func stop() {
