@@ -35,6 +35,9 @@ input share this runtime.
 - Warm wake raises the existing window and starts Voice.
 - On macOS, wake explicitly activates `NSApplication`, briefly raises the
   window level, focuses Jarvis, and then restores the normal window level.
+- Full/compact scene resizing uses a native conceal-resize-paint-reveal
+  transaction so WindowServer cannot expose a stale WKWebView IOSurface. See
+  [ADR-001](decisions/001-macos-webview-resize-surface-swap.md).
 - STOP interrupts active turns, ends Voice and rearms the listener.
 
 ## Trust boundaries

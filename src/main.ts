@@ -3,9 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initialLanguage, LANGUAGE_KEY, translate, type AppLanguage, type TranslationKey } from "./i18n";
 import { CLOSED_JAW_POSE, advanceJawPose, targetJawPose, type JawPose, type SpeechFrame } from "./jaw-sync";
+import { TranscriptDeduper, type TranscriptSource } from "./transcript-deduper";
 import "./style.css";
 
 type Mode = "booting" | "ready" | "voice-starting" | "listening" | "working" | "speaking" | "degraded" | "stopped";
+type SceneMode = "full" | "compact";
 type Message = { id?: number | string; method?: string; params?: any };
 type Session = { threadId: string; cwd: string };
 type DirectVoice = {
@@ -38,6 +40,7 @@ const state = {
   level: 0,
   manualStop: false,
   agentWorking: false,
+  sceneMode: "full" as SceneMode,
 };
 
 const WORKSPACE_KEY = "jarvis.workspace";
@@ -48,6 +51,8 @@ const AUTOSTART_POLICY_KEY = "jarvis.autostartPolicy:v1";
 const SUBTITLE_PALETTE_KEY = "jarvis.subtitlePalette";
 const VOICE_KEY = "jarvis.voice";
 const FALLBACK_VOICE = "cove";
+const SCENE_TRANSITION_MS = 420;
+const SCENE_RESIZE_FADE_FALLBACK_MS = 80;
 let appLanguage = initialLanguage();
 const t = (key: TranslationKey, values?: Record<string, string | number>) =>
   translate(appLanguage, key, values);
@@ -91,10 +96,12 @@ const tauriInternals = (window as Window & { __TAURI_INTERNALS__?: { invoke?: un
 const currentWindow = typeof tauriInternals?.invoke === "function" ? getCurrentWindow() : null;
 const previewModeValue = previewParams.get("preview");
 const previewActionValue = previewParams.get("action");
+const previewSceneMode: SceneMode = previewParams.get("scene") === "compact" ? "compact" : "full";
 const visualPreviewMode: Mode = ["booting", "ready", "voice-starting", "listening", "working", "speaking", "degraded", "stopped"].includes(previewModeValue ?? "")
   ? previewModeValue as Mode
   : "ready";
 if (!currentWindow) {
+  state.sceneMode = previewSceneMode;
   document.documentElement.classList.add("visual-preview");
   if (previewParams.get("grid") === "1") document.documentElement.classList.add("transparency-grid");
 }
@@ -106,12 +113,10 @@ if (currentWindow) {
 }
 
 document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
-<main class="shell" data-mode="booting" data-subtitle-palette="${subtitlePalette}">
+<main class="shell" data-mode="booting" data-scene="${state.sceneMode}" data-subtitle-palette="${subtitlePalette}">
   <canvas id="particle-field" width="1440" height="900" aria-hidden="true"></canvas>
   <div id="window-drag-handle" class="window-drag-handle" aria-hidden="true"><i></i></div>
-  <header class="topbar hud-panel">
-    <div class="brand"><i></i><strong>JARVIS</strong><span></span><em data-i18n="brandSystem">${t("brandSystem")}</em></div>
-    <div class="status"><i></i><b id="mode-label">${t("modeBooting")}</b></div>
+  <header class="topbar">
     <button id="settings" class="icon-button" data-i18n-aria-label="settings" data-i18n-title="settings" aria-label="${t("settings")}" title="${t("settings")}">⌘</button>
     <div class="window-controls">
       <button id="win-quit" class="icon-button danger" data-i18n-aria-label="quitJarvis" data-i18n-title="quitJarvis" aria-label="${t("quitJarvis")}" title="${t("quitJarvis")}">✕</button>
@@ -119,6 +124,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <button id="win-hide" class="icon-button" data-i18n-aria-label="hideWindow" data-i18n-title="hideWindow" aria-label="${t("hideWindow")}" title="${t("hideWindow")}">▾</button>
     </div>
   </header>
+  <button id="scene-toggle" class="icon-button scene-toggle" data-i18n-aria-label="compactScene" data-i18n-title="compactScene" aria-label="${t("compactScene")}" title="${t("compactScene")}"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="scene-icon scene-icon-compact" d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"></path><path class="scene-icon scene-icon-restore" d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"></path></svg></button>
   <section class="stage">
     <div class="avatar-window">
       <div class="character-aura"></div>
@@ -126,31 +132,23 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <div class="assembly-orbits" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="armor-shards" aria-hidden="true"></div>
         <img id="jarvis-character" class="helmet-character" src="/assets/jarvis-character-v2.png" data-i18n-alt="characterAlt" alt="${t("characterAlt")}" draggable="false">
+        <div class="eye-system" aria-hidden="true"><i class="jarvis-eye eye-left"></i><i class="jarvis-eye eye-right"></i></div>
         <span class="jaw-cavity" aria-hidden="true"></span>
         <img id="jarvis-jaw" class="helmet-jaw" src="/assets/jarvis-character-v2.png" alt="" aria-hidden="true" draggable="false">
         <div class="helmet-scan"></div>
         <div class="assembly-flash" aria-hidden="true"></div>
       </div>
-      <canvas id="wave" width="900" height="120"></canvas>
     </div>
-    <div class="identity"><span data-i18n="jarvisCore">${t("jarvisCore")}</span><b id="identity-state">${t("modeBootingDetail")}</b></div>
     <button id="history-trigger" class="history-trigger" aria-label="${t("historyOpen")}" aria-controls="history-hud" aria-expanded="false">
-      <span class="history-trigger-label"><i></i><span data-i18n="historyLabel">${t("historyLabel")}</span></span>
       <span class="lyrics" id="lyrics" aria-live="polite"></span>
       <span class="history-trigger-hint" data-i18n="historyHint">${t("historyHint")}</span>
       <b id="history-unseen" hidden>0</b>
     </button>
   </section>
-  <aside class="workers">
-    <article class="worker active" data-role="orchestrator"><span>›_</span><div><b>Codex</b><small data-i18n="workerConnecting">${t("workerConnecting")}</small></div><i></i></article>
-    <article class="worker" data-role="developer"><span>⌬</span><div><b data-i18n="workerDeveloper">${t("workerDeveloper")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
-    <article class="worker" data-role="researcher"><span>⌕</span><div><b data-i18n="workerResearcher">${t("workerResearcher")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
-    <article class="worker" data-role="reviewer"><span>✓</span><div><b data-i18n="workerReviewer">${t("workerReviewer")}</b><small data-i18n="workerStandby">${t("workerStandby")}</small></div><i></i></article>
-  </aside>
-  <section class="dialogue hud-panel">
-    <b data-i18n="roleUser">${t("roleUser")}</b><p id="user-transcript">${t("helloJarvis")}</p>
-    <b class="jarvis" data-i18n="roleJarvis">${t("roleJarvis")}</b><p id="assistant-transcript">${t("connectingThread")}</p>
-  </section>
+  <div class="sr-only" aria-live="polite" aria-atomic="true">
+    <p id="user-transcript">${t("helloJarvis")}</p>
+    <p id="assistant-transcript">${t("connectingThread")}</p>
+  </div>
   <div id="history-backdrop" class="history-backdrop" aria-hidden="true"></div>
   <aside id="history-hud" class="history-hud" role="dialog" aria-modal="true" aria-labelledby="history-title" aria-hidden="true" inert>
     <div class="history-hud-grid" aria-hidden="true"></div>
@@ -167,9 +165,9 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <footer class="history-footer"><span id="history-follow-state">${t("historyFollow")}</span><i></i><span data-i18n="historyReview">${t("historyReview")}</span></footer>
   </aside>
   <footer class="controls">
-    <button id="mic" class="control mic"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8.25" y="3" width="7.5" height="11.5" rx="3.75"></rect><path d="M5.5 11.25v.75a6.5 6.5 0 0 0 13 0v-.75M12 18.5V22M8.75 22h6.5"></path></svg></span><b data-i18n="voiceControl">${t("voiceControl")}</b><small data-i18n="voiceControlDetail">${t("voiceControlDetail")}</small></button>
+    <button id="mic" class="control mic" data-i18n-aria-label="voiceControl" aria-label="${t("voiceControl")}"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8.25" y="3" width="7.5" height="11.5" rx="3.75"></rect><path d="M5.5 11.25v.75a6.5 6.5 0 0 0 13 0v-.75M12 18.5V22M8.75 22h6.5"></path></svg></span><b data-i18n="voiceControl">${t("voiceControl")}</b><small data-i18n="voiceControlDetail">${t("voiceControlDetail")}</small></button>
     <form id="command-form" class="command"><input id="command-input" data-i18n-aria-label="commandLabel" data-i18n-placeholder="commandPlaceholder" aria-label="${t("commandLabel")}" placeholder="${t("commandPlaceholder")}" autocomplete="off"><button data-i18n="execute">${t("execute")}</button></form>
-    <button id="stop" class="control stop"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect class="stop-mark" x="6.5" y="6.5" width="11" height="11" rx="1.8"></rect></svg></span><b data-i18n="stop">${t("stop")}</b><small data-i18n="stopDetail">${t("stopDetail")}</small></button>
+    <button id="stop" class="control stop" data-i18n-aria-label="stop" aria-label="${t("stop")}"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect class="stop-mark" x="6.5" y="6.5" width="11" height="11" rx="1.8"></rect></svg></span><b data-i18n="stop">${t("stop")}</b><small data-i18n="stopDetail">${t("stopDetail")}</small></button>
   </footer>
   <div id="degraded-banner" class="degraded-banner" hidden><b data-i18n="permissionBannerTitle">${t("permissionBannerTitle")}</b><span id="degraded-copy">${t("microphoneFirstUse")}</span></div>
   <dialog id="approval"><h2 data-i18n="approvalTitle">${t("approvalTitle")}</h2><p id="approval-copy">${t("approvalDescription")}</p><div><button id="deny" data-i18n="deny">${t("deny")}</button><button id="approve" data-i18n="allowOnce">${t("allowOnce")}</button></div></dialog>
@@ -184,7 +182,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <div><dt data-i18n="voiceCore">${t("voiceCore")}</dt><dd id="voice-auth">${t("checking")}</dd></div>
         <div><dt data-i18n="permissionMode">${t("permissionMode")}</dt><dd id="permission-mode-label">—</dd></div>
         <div><dt data-i18n="currentThread">${t("currentThread")}</dt><dd id="thread-id">—</dd></div>
-        <div class="wide"><dt data-i18n="workspace">${t("workspace")}</dt><dd id="workspace">—</dd></div>
       </dl>
       <section class="settings-section language-setting">
         <header><b data-i18n="languageTitle">${t("languageTitle")}</b><span data-i18n="languageInstant">${t("languageInstant")}</span></header>
@@ -208,7 +205,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       </section>
       <section class="settings-section">
         <header><b data-i18n="workspaceTitle">${t("workspaceTitle")}</b><span data-i18n="restartRequired">${t("restartRequired")}</span></header>
-        <label class="workspace-setting"><span data-i18n="workspace">${t("workspace")}</span><input id="workspace-setting" autocomplete="off" spellcheck="false"></label>
+        <label class="workspace-setting"><span class="sr-only" data-i18n="workspace">${t("workspace")}</span><input id="workspace-setting" autocomplete="off" spellcheck="false"></label>
       </section>
       <fieldset class="permission-setting">
         <legend data-i18n="operationsPermission">${t("operationsPermission")}</legend>
@@ -231,9 +228,11 @@ const banner = $("#degraded-banner") as HTMLDivElement;
 const mic = $("#mic") as HTMLButtonElement;
 const approval = $("#approval") as HTMLDialogElement;
 const settings = $("#settings-dialog") as HTMLDialogElement;
+const avatarWindow = $<HTMLElement>(".avatar-window");
 const characterRig = $<HTMLElement>(".character-rig");
 const hoverControls = $<HTMLElement>(".controls");
 const settingsButton = $<HTMLButtonElement>("#settings");
+const sceneToggleButton = $<HTMLButtonElement>("#scene-toggle");
 const windowControls = $<HTMLElement>(".window-controls");
 const lyricsElement = $<HTMLElement>("#lyrics");
 const historyTrigger = $<HTMLButtonElement>("#history-trigger");
@@ -248,10 +247,10 @@ const historyJump = $<HTMLButtonElement>("#history-jump");
 const historyJumpCopy = $<HTMLElement>("#history-jump-copy");
 const historyFollowState = $<HTMLElement>("#history-follow-state");
 let controlsHideTimer: number | undefined;
+let sceneTransitionTimer: number | undefined;
 let characterActionTimer: number | undefined;
 let quitArmed = false;
 let quitArmTimer: number | undefined;
-const workerStates = new Map<string, { key: TranslationKey; active: boolean }>();
 type TranslationValues = Record<string, string | number>;
 type LocalizedValues = TranslationValues | (() => TranslationValues);
 const localizedRuntimeCopy = new Map<Element, { key: TranslationKey; values?: LocalizedValues }>();
@@ -308,11 +307,15 @@ async function applyLanguage(language: AppLanguage, persist = true) {
     const label = entry.querySelector<HTMLElement>("header b");
     if (label && historyRoleLabelKeys[role]) label.textContent = t(historyRoleLabelKeys[role]);
   }
+  for (const line of lyricsElement.querySelectorAll<HTMLElement>(".lyric-line")) {
+    const role = line.dataset.role as LyricRole;
+    const label = line.querySelector<HTMLElement>(".lyric-role");
+    if (label && historyRoleLabelKeys[role]) label.textContent = t(historyRoleLabelKeys[role]);
+  }
   refreshLocalizedRuntimeCopy();
   $(".language-switch").setAttribute("aria-label", t("languageGroup"));
   $(".subtitle-palettes").setAttribute("aria-label", t("subtitlePaletteGroup"));
   setMode(state.mode);
-  for (const [role, status] of workerStates) setWorker(role, status.key, status.active);
   syncPermissionControls();
   updateHistoryIndicators();
   if (state.directVoice) updateVoiceInfo(state.directVoice);
@@ -357,8 +360,9 @@ function scheduleControlsHide() {
 // The floating lyrics are the glanceable surface. The history HUD mirrors the
 // same stream without discarding older entries, including live deltas.
 type LyricRole = "user" | "jarvis" | "system";
-const LYRIC_MAX_LINES = 5;
+const LYRIC_MAX_LINES = 3;
 const HISTORY_MAX_ENTRIES = 160;
+const transcriptDeduper = new TranscriptDeduper();
 let liveLyric: HTMLElement | null = null;
 let liveHistoryEntry: HTMLElement | null = null;
 let historyPinnedToBottom = true;
@@ -408,7 +412,7 @@ function settleLiveHistory() {
   liveHistoryEntry = null;
 }
 
-function appendHistoryEntry(role: LyricRole, text: string, live = false) {
+function appendHistoryEntry(role: LyricRole, text: string, live = false, source: TranscriptSource = "system") {
   const trimmed = text.trim();
   if (!trimmed) return;
   settleLiveHistory();
@@ -416,6 +420,7 @@ function appendHistoryEntry(role: LyricRole, text: string, live = false) {
   const entry = document.createElement("article");
   entry.className = "history-entry";
   entry.dataset.role = role;
+  entry.dataset.source = source;
   if (live) entry.dataset.live = "true";
 
   const meta = document.createElement("header");
@@ -443,17 +448,18 @@ function appendHistoryEntry(role: LyricRole, text: string, live = false) {
   if (historyIsOpen() && historyPinnedToBottom) {
     scrollToHistoryEnd("smooth");
   } else {
+    entry.dataset.unseen = "true";
     unseenHistoryEntries += 1;
     updateHistoryIndicators();
   }
 }
 
-function updateLiveHistory(role: LyricRole, text: string) {
+function updateLiveHistory(role: LyricRole, text: string, source: TranscriptSource) {
   const trimmed = text.trim();
   if (!trimmed) return;
   delete finalizedHistoryByRole[role];
   if (liveHistoryEntry?.dataset.role !== role) {
-    appendHistoryEntry(role, trimmed, true);
+    appendHistoryEntry(role, trimmed, true, source);
     return;
   }
   const body = liveHistoryEntry.querySelector("p");
@@ -481,6 +487,7 @@ function clearConversationHistory() {
   unseenHistoryEntries = 0;
   finalizedLyricByRole = {};
   finalizedHistoryByRole = {};
+  transcriptDeduper.clear();
   lyricsElement.replaceChildren();
   historyList.replaceChildren();
   historyEmpty.hidden = false;
@@ -521,56 +528,88 @@ function syncLyricAges() {
   }
 }
 
-function pushLyric(role: LyricRole, text: string, live = false) {
-  const trimmed = text.trim();
-  if (!trimmed) return;
-  delete finalizedLyricByRole[role];
-  delete finalizedHistoryByRole[role];
-  settleLiveLyric();
+function createLyricLine(role: LyricRole, text: string, live = false, source: TranscriptSource = "system") {
   const line = document.createElement("span");
   line.className = "lyric-line";
   line.dataset.role = role;
+  line.dataset.source = source;
   line.dataset.age = "0";
-  line.textContent = trimmed;
   if (live) line.classList.add("live");
+
+  const label = document.createElement("b");
+  label.className = "lyric-role";
+  label.textContent = t(historyRoleLabelKeys[role]);
+  const copy = document.createElement("span");
+  copy.className = "lyric-copy";
+  copy.textContent = text;
+  line.append(label, copy);
+  return line;
+}
+
+function setLyricText(line: HTMLElement, text: string) {
+  const copy = line.querySelector<HTMLElement>(".lyric-copy");
+  if (copy) copy.textContent = text;
+}
+
+function pushLyric(role: LyricRole, text: string, live = false, source: TranscriptSource = "system") {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  if (!live && !transcriptDeduper.accept(role, trimmed, source)) return;
+  delete finalizedLyricByRole[role];
+  delete finalizedHistoryByRole[role];
+  settleLiveLyric();
+  const line = createLyricLine(role, trimmed, live, source);
   lyricsElement.append(line);
   liveLyric = live ? line : null;
   syncLyricAges();
-  appendHistoryEntry(role, trimmed, live);
+  appendHistoryEntry(role, trimmed, live, source);
 }
 
-function updateLiveLyric(role: LyricRole, text: string) {
+function updateLiveLyric(role: LyricRole, text: string, source: TranscriptSource) {
   const trimmed = text.trim();
   if (!trimmed) return;
   delete finalizedLyricByRole[role];
-  if (liveLyric?.dataset.role === role) liveLyric.textContent = trimmed;
+  if (liveLyric?.dataset.role === role) setLyricText(liveLyric, trimmed);
   else {
     settleLiveLyric();
-    const line = document.createElement("span");
-    line.className = "lyric-line live";
-    line.dataset.role = role;
-    line.dataset.age = "0";
-    line.textContent = trimmed;
+    const line = createLyricLine(role, trimmed, true, source);
     lyricsElement.append(line);
     liveLyric = line;
   }
   syncLyricAges();
-  updateLiveHistory(role, trimmed);
+  updateLiveHistory(role, trimmed, source);
 }
 
-function finalizeLiveLyric(role: LyricRole, text: string) {
-  const trimmed = text.trim();
+function discardDuplicateLiveTranscript(role: LyricRole) {
   if (liveLyric?.dataset.role === role) {
-    if (trimmed) liveLyric.textContent = trimmed;
+    liveLyric.remove();
+    liveLyric = null;
+  }
+  if (liveHistoryEntry?.dataset.role === role) {
+    if (liveHistoryEntry.dataset.unseen === "true" && unseenHistoryEntries > 0) {
+      unseenHistoryEntries -= 1;
+      updateHistoryIndicators();
+    }
+    liveHistoryEntry.remove();
+    liveHistoryEntry = null;
+  }
+  historyEmpty.hidden = historyList.childElementCount > 0;
+  syncLyricAges();
+  scrollToHistoryEnd();
+}
+
+function finalizeLiveLyric(role: LyricRole, text: string, source: TranscriptSource) {
+  const trimmed = text.trim();
+  if (trimmed && !transcriptDeduper.accept(role, trimmed, source)) {
+    discardDuplicateLiveTranscript(role);
+    return;
+  }
+  if (liveLyric?.dataset.role === role) {
+    if (trimmed) setLyricText(liveLyric, trimmed);
     settleLiveLyric();
   } else if (trimmed && finalizedLyricByRole[role] !== trimmed) {
     settleLiveLyric();
-    const line = document.createElement("span");
-    line.className = "lyric-line";
-    line.dataset.role = role;
-    line.dataset.age = "0";
-    line.textContent = trimmed;
-    lyricsElement.append(line);
+    lyricsElement.append(createLyricLine(role, trimmed));
   }
   if (trimmed) finalizedLyricByRole[role] = trimmed;
   syncLyricAges();
@@ -586,7 +625,7 @@ function finalizeAgentLyric(text: string) {
   const trimmed = text.trim();
   if (!trimmed || trimmed === finalizedAgentMessage) return;
   finalizedAgentMessage = trimmed;
-  finalizeLiveLyric("jarvis", trimmed);
+  finalizeLiveLyric("jarvis", trimmed, "agent");
 }
 
 historyTrigger.addEventListener("click", () => setHistoryOpen(true));
@@ -640,12 +679,12 @@ function triggerCharacterAction(action: CharacterAction, duration = 1100) {
   characterActionTimer = window.setTimeout(() => shell.classList.remove(`action-${action}`), duration);
 }
 
-for (const area of [characterRig, hoverControls, settingsButton, windowControls]) {
+for (const area of [characterRig, hoverControls, settingsButton, sceneToggleButton, windowControls]) {
   area.addEventListener("pointerenter", revealControls);
   area.addEventListener("pointerleave", scheduleControlsHide);
 }
 shell.addEventListener("focusin", (event) => {
-  if (event.target instanceof Element && (hoverControls.contains(event.target) || settingsButton.contains(event.target))) revealControls();
+  if (event.target instanceof Element && (hoverControls.contains(event.target) || settingsButton.contains(event.target) || sceneToggleButton.contains(event.target))) revealControls();
 });
 shell.addEventListener("focusout", scheduleControlsHide);
 
@@ -656,21 +695,8 @@ function presentNextApproval() {
   $("#approval-copy").textContent = t("approvalRequest", { method: approvalQueue[0].method });
   approval.showModal();
 }
-const modeCopyKeys: Record<Mode, [TranslationKey, TranslationKey]> = {
-  booting: ["modeBooting", "modeBootingDetail"],
-  ready: ["modeReady", "modeReadyDetail"],
-  "voice-starting": ["modeVoiceStarting", "modeVoiceStartingDetail"],
-  listening: ["modeListening", "modeListeningDetail"],
-  working: ["modeWorking", "modeWorkingDetail"],
-  speaking: ["modeSpeaking", "modeSpeakingDetail"],
-  degraded: ["modeDegraded", "modeDegradedDetail"],
-  stopped: ["modeStopped", "modeStoppedDetail"],
-};
-
 function setMode(mode: Mode) {
   state.mode = mode; shell.setAttribute("data-mode", mode);
-  $("#mode-label").textContent = t(modeCopyKeys[mode][0]);
-  $("#identity-state").textContent = t(modeCopyKeys[mode][1]);
   if (mode === "voice-starting") {
     shell.classList.remove("is-forming");
     void shell.clientWidth;
@@ -678,38 +704,141 @@ function setMode(mode: Mode) {
     startParticleFormation();
   }
 }
-function setWorker(role: string, key: TranslationKey, active = true) {
-  const card = document.querySelector<HTMLElement>(`.worker[data-role="${role}"]`);
-  if (!card) return;
-  workerStates.set(role, { key, active });
-  card.classList.toggle("active", active);
-  card.querySelector("small")!.textContent = t(key);
-}
-function roleOf(params: any) {
-  const text = JSON.stringify(params ?? {}).toLowerCase();
-  return text.includes("research") ? "researcher" : text.includes("review") ? "reviewer" :
-    text.includes("developer") || text.includes("commandexecution") || text.includes("filechange") ? "developer" : "orchestrator";
-}
-const waveCanvas = $("#wave") as HTMLCanvasElement;
-// The avatar surface keeps the wave canvas hidden; only the level decay in
-// this loop matters there, so skip drawing into the invisible canvas.
-const waveCanvasVisible = waveCanvas.offsetParent !== null;
-function drawWave() {
-  if (waveCanvasVisible) {
-    const context = waveCanvas.getContext("2d")!;
-    context.clearRect(0, 0, waveCanvas.width, waveCanvas.height);
-    const time = performance.now() / 370, amplitude = 5 + state.level * 42 + (state.mode === "speaking" ? 22 : 0);
-    context.beginPath();
-    for (let x = 0; x <= waveCanvas.width; x += 3) {
-      const y = waveCanvas.height / 2 + (Math.sin(x * .085 + time * 2.2) + Math.sin(x * .031 - time) * .55) * amplitude * Math.sin(x / waveCanvas.width * Math.PI) * .48;
-      x ? context.lineTo(x, y) : context.moveTo(x, y);
-    }
-    context.strokeStyle = state.mode === "working" ? "#ff9d2e" : state.mode === "stopped" ? "#ff3d33" : "#22c7ff";
-    context.shadowColor = context.strokeStyle; context.shadowBlur = 15; context.lineWidth = 2; context.stroke();
+
+async function settleSceneWindow() {
+  if (!currentWindow) return state.sceneMode;
+  try {
+    return await invoke<SceneMode>("settle_scene_window");
+  } catch (error) {
+    setPlainText(response, String(error));
+    return null;
   }
-  state.level *= .9; requestAnimationFrame(drawWave);
 }
-drawWave();
+
+function nextScenePaint() {
+  return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function waitForSceneResizeFade() {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
+      avatarWindow.removeEventListener("transitionend", finish);
+      resolve();
+    };
+    const fallbackTimer = window.setTimeout(finish, SCENE_RESIZE_FADE_FALLBACK_MS);
+    avatarWindow.addEventListener("transitionend", finish, { once: true });
+  });
+}
+
+async function resizeSceneWindowWithContentHidden(nextMode: SceneMode) {
+  shell.setAttribute("data-scene-resize", nextMode);
+  await waitForSceneResizeFade();
+  const appliedMode = await settleSceneWindow();
+  if (appliedMode !== nextMode) {
+    try { await invoke("finish_scene_window_resize"); } catch { /* The native window was not concealed. */ }
+    shell.removeAttribute("data-scene-resize");
+    if (appliedMode) setSceneMode(appliedMode);
+    return false;
+  }
+  await nextScenePaint();
+  await nextScenePaint();
+  await invoke("finish_scene_window_resize");
+  return true;
+}
+
+async function completeSceneTransition(nextMode: SceneMode) {
+  if (nextMode === "compact") {
+    if (!await resizeSceneWindowWithContentHidden(nextMode)) return;
+    if (shell.getAttribute("data-scene-transition") !== nextMode) return;
+    prepareVisualParticlesForCurrentScene();
+    await nextScenePaint();
+    shell.removeAttribute("data-scene-resize");
+  }
+  if (shell.getAttribute("data-scene-transition") !== nextMode) return;
+  shell.removeAttribute("data-scene-transition");
+  sceneToggleButton.disabled = false;
+}
+
+async function applyBackendSceneMode(nextMode: SceneMode) {
+  if (nextMode === state.sceneMode) return;
+  if (state.sceneMode === "compact" && nextMode === "full") {
+    shell.setAttribute("data-scene-transition", nextMode);
+    sceneToggleButton.disabled = true;
+    if (!await resizeSceneWindowWithContentHidden(nextMode)) return;
+    setSceneMode(nextMode);
+    await nextScenePaint();
+    shell.removeAttribute("data-scene-resize");
+    return;
+  }
+  setSceneMode(nextMode);
+  if (nextMode === "compact" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    shell.setAttribute("data-scene-transition", nextMode);
+    sceneToggleButton.disabled = true;
+    if (await resizeSceneWindowWithContentHidden(nextMode)) {
+      prepareVisualParticlesForCurrentScene();
+      await nextScenePaint();
+      shell.removeAttribute("data-scene-resize");
+    }
+    shell.removeAttribute("data-scene-transition");
+    sceneToggleButton.disabled = false;
+  }
+}
+
+function beginSceneTransition(nextMode: SceneMode) {
+  if (nextMode === state.sceneMode) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (sceneTransitionTimer !== undefined) window.clearTimeout(sceneTransitionTimer);
+    sceneTransitionTimer = undefined;
+    shell.removeAttribute("data-scene-transition");
+    sceneToggleButton.disabled = false;
+    return;
+  }
+  shell.setAttribute("data-scene-transition", nextMode);
+  sceneToggleButton.disabled = true;
+  if (sceneTransitionTimer !== undefined) window.clearTimeout(sceneTransitionTimer);
+  sceneTransitionTimer = window.setTimeout(() => {
+    sceneTransitionTimer = undefined;
+    void completeSceneTransition(nextMode);
+  }, SCENE_TRANSITION_MS);
+}
+
+function setSceneMode(mode: SceneMode) {
+  const nextMode = mode === "compact" ? "compact" : "full";
+  if (nextMode !== state.sceneMode) beginSceneTransition(nextMode);
+  state.sceneMode = nextMode;
+  shell.setAttribute("data-scene", state.sceneMode);
+  const sceneLabelKey: TranslationKey = state.sceneMode === "compact" ? "restoreFullScene" : "compactScene";
+  sceneToggleButton.setAttribute("data-i18n-aria-label", sceneLabelKey);
+  sceneToggleButton.setAttribute("data-i18n-title", sceneLabelKey);
+  sceneToggleButton.setAttribute("aria-label", t(sceneLabelKey));
+  sceneToggleButton.title = t(sceneLabelKey);
+  if (state.sceneMode === "compact") {
+    if (historyIsOpen()) setHistoryOpen(false, false);
+    if (settings.open) settings.close();
+  }
+}
+
+setSceneMode(state.sceneMode);
+sceneToggleButton.addEventListener("click", async () => {
+  const previousSceneMode = state.sceneMode;
+  const nextSceneMode: SceneMode = previousSceneMode === "compact" ? "full" : "compact";
+  if (!currentWindow) {
+    setSceneMode(nextSceneMode);
+    return;
+  }
+  if (nextSceneMode === "compact") setSceneMode(nextSceneMode);
+  try {
+    const appliedSceneMode = await invoke<SceneMode>("toggle_compact_scene");
+    if (appliedSceneMode !== nextSceneMode) void applyBackendSceneMode(appliedSceneMode);
+  } catch (error) {
+    setSceneMode(previousSceneMode);
+    setPlainText(response, String(error));
+  }
+});
 
 type VisualParticle = {
   fromX: number;
@@ -765,6 +894,7 @@ let visualParticles: VisualParticle[] = [];
 let formationStartedAt = -10_000;
 let particleTargetBounds = { left: 0, top: 0, width: 1, height: 1 };
 const FORMATION_DURATION = 3200;
+const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function scatterParticleFromWindowEdge(particle: VisualParticle) {
   const edge = Math.floor(Math.random() * 4);
@@ -790,7 +920,10 @@ function syncParticleCanvasSize() {
 }
 
 function prepareVisualParticles() {
-  if (!characterImage.naturalWidth) return;
+  if (!characterImage.naturalWidth || reducedMotionQuery.matches) {
+    visualParticles = [];
+    return;
+  }
   syncParticleCanvasSize();
   const sample = document.createElement("canvas");
   sample.width = particleCanvas.width;
@@ -826,6 +959,7 @@ function prepareVisualParticles() {
 }
 
 function startParticleFormation() {
+  if (reducedMotionQuery.matches) return;
   if (!visualParticles.length) prepareVisualParticles();
   formationStartedAt = performance.now();
   for (const particle of visualParticles) scatterParticleFromWindowEdge(particle);
@@ -947,9 +1081,17 @@ function drawAmbientRings(now: number) {
   particleContext.restore();
 }
 
-function drawParticleField(now: number) {
+function clearParticleField() {
   particleContext.clearRect(0, 0, particleCanvas.width, particleCanvas.height);
-  if (visualParticles.length) {
+}
+
+function drawParticleField(now: number) {
+  if (shell.hasAttribute("data-scene-transition")) {
+    requestAnimationFrame(drawParticleField);
+    return;
+  }
+  clearParticleField();
+  if (!historyIsOpen() && !reducedMotionQuery.matches && visualParticles.length) {
     const rawProgress = (now - formationStartedAt) / FORMATION_DURATION;
     const forming = rawProgress >= 0 && rawProgress < 1.08;
     const idleStrength = state.mode === "speaking" ? .2 + state.level * .55 : state.mode === "working" ? .12 : .07;
@@ -965,14 +1107,12 @@ function drawParticleField(now: number) {
       let y = point.y + Math.cos(now / 830 + particle.phase) * (forming ? 0 : 1.4);
       if (!forming) {
         if (state.mode === "speaking") {
-          // Radial pulse: particles breathe outward with the voice energy.
           const deltaX = x - center.x, deltaY = y - center.y;
           const distance = Math.max(1, Math.hypot(deltaX, deltaY));
           const push = state.level * 30 * (.6 + .4 * Math.sin(now / 300 + particle.phase));
           x += deltaX / distance * push;
           y += deltaY / distance * push;
         } else if (state.mode === "listening" || state.mode === "working") {
-          // Slow orbit around the character; faster when Codex is working.
           const speed = state.mode === "working" ? .00022 : .00008;
           const angle = now * speed * (particle.amber ? 1.35 : 1) + particle.phase;
           const orbit = state.mode === "working" ? 9 : 5;
@@ -1015,13 +1155,29 @@ function drawParticleField(now: number) {
 if (characterImage.complete && characterImage.naturalWidth) prepareVisualParticles();
 else characterImage.addEventListener("load", prepareVisualParticles, { once: true });
 let particleResizeTimer: number | undefined;
+function prepareVisualParticlesForCurrentScene() {
+  if (particleResizeTimer !== undefined) window.clearTimeout(particleResizeTimer);
+  particleResizeTimer = undefined;
+  prepareVisualParticles();
+}
 new ResizeObserver(() => {
   // Re-sampling the character into particles scans the full window canvas;
   // debounce so a live resize does not do it every frame.
   if (particleResizeTimer !== undefined) window.clearTimeout(particleResizeTimer);
-  particleResizeTimer = window.setTimeout(() => prepareVisualParticles(), 180);
+  particleResizeTimer = window.setTimeout(() => {
+    particleResizeTimer = undefined;
+    prepareVisualParticles();
+  }, 180);
 }).observe(shell);
 requestAnimationFrame(drawParticleField);
+reducedMotionQuery.addEventListener("change", () => {
+  if (reducedMotionQuery.matches) {
+    visualParticles = [];
+    clearParticleField();
+  } else {
+    prepareVisualParticles();
+  }
+});
 
 const analyserSamples = new WeakMap<AnalyserNode, Uint8Array<ArrayBuffer>>();
 const frequencySamples = new WeakMap<AnalyserNode, Uint8Array<ArrayBuffer>>();
@@ -1132,7 +1288,7 @@ function updateAudioMeters() {
   }
   const micLevel = analyserLevel(microphoneAnalyser);
   const speakerLevel = analyserLevel(remoteAnalyser);
-  state.level = Math.max(state.level, micLevel, speakerLevel);
+  state.level = Math.max(state.level * .9, micLevel, speakerLevel);
   shell.style.setProperty("--voice-pulse", String(1 + state.level * .05));
   shell.style.setProperty("--voice-glow", String(.45 + state.level * .55));
   updateJawPose(
@@ -1194,10 +1350,6 @@ function failAgentTurn(detail: string) {
   setPlainText(response, detail);
   dropLiveCaret();
   pushLyric("system", detail);
-  setWorker("orchestrator", "workerError", false);
-  for (const role of ["developer", "researcher", "reviewer"]) {
-    setWorker(role, "workerStandby", false);
-  }
 }
 
 async function handle(message: Message) {
@@ -1229,7 +1381,6 @@ async function handle(message: Message) {
     banner.hidden = true;
     setMode("listening");
     triggerCharacterAction("acknowledge");
-    setWorker("orchestrator", "workerVoiceOnline");
     setLocalizedText(response, "voiceOnline");
     pushLyric("system", t("voiceOnlineLyric"));
   } else if (method === "thread/realtime/transcript/delta") {
@@ -1237,24 +1388,24 @@ async function handle(message: Message) {
     if (params?.role === "assistant") {
       assistantTranscriptBuffer += delta;
       setPlainText(response, assistantTranscriptBuffer);
-      updateLiveLyric("jarvis", assistantTranscriptBuffer);
+      updateLiveLyric("jarvis", assistantTranscriptBuffer, "realtime");
       if (!state.agentWorking) setMode("speaking");
     } else {
       userTranscriptBuffer += delta;
       setPlainText(transcript, userTranscriptBuffer);
-      updateLiveLyric("user", userTranscriptBuffer);
+      updateLiveLyric("user", userTranscriptBuffer, "realtime");
       if (!state.agentWorking) setMode("listening");
     }
   } else if (method === "thread/realtime/transcript/done") {
     const text = typeof params?.text === "string" ? params.text.trim() : "";
     if (params?.role === "assistant") {
       if (text) setPlainText(response, text);
-      finalizeLiveLyric("jarvis", text || assistantTranscriptBuffer);
+      finalizeLiveLyric("jarvis", text || assistantTranscriptBuffer, "realtime");
       assistantTranscriptBuffer = "";
       if (!state.agentWorking) setMode("listening");
     } else {
       if (text) setPlainText(transcript, text);
-      finalizeLiveLyric("user", text || userTranscriptBuffer);
+      finalizeLiveLyric("user", text || userTranscriptBuffer, "realtime");
       userTranscriptBuffer = "";
       if (text) triggerCharacterAction("acknowledge");
     }
@@ -1262,14 +1413,12 @@ async function handle(message: Message) {
     const itemType = String(params?.item?.type ?? "");
     if (itemType.includes("handoff") || itemType.includes("delegation")) {
       setMode("working");
-      setWorker("orchestrator", "workerDelegating");
     }
   } else if (method === "error") {
     const detail = params?.error?.message ?? params?.message ?? t("codexTaskFailed");
     if (params?.willRetry === true) {
       setLocalizedText(response, "codexRetrying", { detail });
       setMode("working");
-      setWorker("orchestrator", "workerRetrying");
     } else {
       failAgentTurn(detail);
     }
@@ -1297,12 +1446,12 @@ async function handle(message: Message) {
     agentMessageBuffer = "";
     finalizedAgentMessage = "";
     state.agentWorking = true;
-    setMode("working"); setWorker("orchestrator", "workerWorking");
+    setMode("working");
   } else if (method === "item/agentMessage/delta") {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     agentMessageBuffer += delta;
     if (agentMessageBuffer) setPlainText(response, agentMessageBuffer);
-    if (agentMessageBuffer) updateLiveLyric("jarvis", agentMessageBuffer);
+    if (agentMessageBuffer) updateLiveLyric("jarvis", agentMessageBuffer, "agent");
   } else if (method === "turn/completed") {
     if (params?.turn?.status === "failed") {
       failAgentTurn(params.turn.error?.message ?? t("codexTaskFailed"));
@@ -1314,15 +1463,7 @@ async function handle(message: Message) {
     dropLiveCaret();
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
-    setWorker("orchestrator", state.manualStop ? "workerInterrupted" : "workerReady", !state.manualStop);
-    for (const role of ["developer", "researcher", "reviewer"]) {
-      setWorker(role, state.manualStop ? "workerInterrupted" : "workerStandby", false);
-    }
-  } else if (method === "item/started") {
-    if (!state.manualStop) setWorker(roleOf(params), "workerWorking");
-  }
-  else if (method === "item/completed") {
-    setWorker(roleOf(params), "workerComplete", false);
+  } else if (method === "item/completed") {
     if (params?.item?.type === "agentMessage") {
       const text = typeof params.item.text === "string" ? params.item.text : agentMessageBuffer;
       if (text) setPlainText(response, text);
@@ -1491,7 +1632,13 @@ if (currentWindow) {
   await listen<Message>("codex-event", ({ payload }) => void handle(payload));
   await listen("jarvis-tray-wake", () => void startDirectVoice());
   await listen("jarvis-tray-stop", () => void stopAllActivity());
-  await listen("jarvis-tray-settings", () => void openSettings());
+  await listen("jarvis-tray-settings", () => {
+    void openSettings();
+  });
+  await listen<SceneMode>("jarvis-scene-mode", ({ payload }) => {
+    const nextMode = payload === "compact" ? "compact" : "full";
+    void applyBackendSceneMode(nextMode);
+  });
   await listen<WakeStatus>("jarvis-wake-status", ({ payload }) => {
     state.wake = payload;
     updateWakeStatus(payload);
@@ -1503,7 +1650,6 @@ if (currentWindow) {
       }
       if (state.mode === "ready") {
         setLocalizedText(response, "readyForWake");
-        setWorker("orchestrator", "workerWakeArmed");
       }
     }
   });
@@ -1534,7 +1680,7 @@ $("#command-form").addEventListener("submit", async (event) => {
   dropLiveCaret();
   // Realtime Voice echoes appended text through transcript events. Keep this
   // line live so the echo updates and finalizes the existing subtitle.
-  pushLyric("user", text, state.directVoice?.voiceActive === true);
+  pushLyric("user", text, state.directVoice?.voiceActive === true, "input");
   input.value = "";
   if (!currentWindow) {
     setLocalizedText(response, "previewTextWorking");
@@ -1556,7 +1702,6 @@ $("#command-form").addEventListener("submit", async (event) => {
       });
       localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, state.session.threadId);
       setPlainText($("#thread-id"), state.session.threadId);
-      setPlainText($("#workspace"), state.session.cwd);
     }
     setMode("working");
     await invoke("send_text", { text });
@@ -1572,7 +1717,6 @@ async function stopAllActivity() {
   triggerCharacterAction("error", 700);
   state.manualStop = true; setMode("stopped");
   state.agentWorking = false;
-  for (const role of ["orchestrator", "developer", "researcher", "reviewer"]) setWorker(role, "workerInterrupted", false);
   if (!currentWindow) return;
   if (state.directVoice?.voiceActive || peer) {
     try { await stopDirectVoice(); } catch { /* task interruption still continues */ }
@@ -1706,7 +1850,6 @@ $("#new-thread").addEventListener("click", async () => {
     state.directVoice = null;
     localStorage.setItem(`${THREAD_KEY_PREFIX}${workspace}`, freshSession.threadId);
     setPlainText($("#thread-id"), freshSession.threadId);
-    setPlainText($("#workspace"), freshSession.cwd);
     userTranscriptBuffer = "";
     assistantTranscriptBuffer = "";
     agentMessageBuffer = "";
@@ -1716,7 +1859,6 @@ $("#new-thread").addEventListener("click", async () => {
     setLocalizedText(response, "freshThreadCreated");
     pushLyric("system", t("freshThreadLyric"));
     setMode("ready");
-    setWorker("orchestrator", "workerFreshThread");
   } catch (error) {
     try { await invoke("shutdown"); } catch { /* already stopped */ }
     state.session = null;
@@ -1791,14 +1933,13 @@ await applyLanguage(appLanguage, false);
 
 if (currentWindow) {
   try {
+    setSceneMode(await invoke<SceneMode>("current_scene_mode"));
     workspace = localStorage.getItem(WORKSPACE_KEY)
       ?? await invoke<string>("default_workspace");
     localStorage.setItem(WORKSPACE_KEY, workspace);
     setLocalizedText($("#thread-id"), "notStarted");
-    setPlainText($("#workspace"), workspace);
     ($("#workspace-setting") as HTMLInputElement).value = workspace;
     syncPermissionControls();
-    setWorker("orchestrator", "workerWakeStarting");
     setMode("ready");
     // Apply the manual-start default once, including upgrades that may have
     // inherited the previous automatic opt-in. Settings remain user-controlled.
@@ -1833,7 +1974,6 @@ if (currentWindow) {
 } else {
   workspace = t("previewWorkspace");
   setLocalizedText($("#thread-id"), "previewOnly");
-  setLocalizedText($("#workspace"), "previewWorkspace");
   ($("#workspace-setting") as HTMLInputElement).value = workspace;
   setLocalizedText($("#wake-auth"), "previewDisconnected");
   setLocalizedText($("#voice-auth"), "previewDisconnected");
@@ -1851,10 +1991,6 @@ if (currentWindow) {
   setMode(visualPreviewMode);
   if (["acknowledge", "approval", "complete", "error"].includes(previewActionValue ?? "")) {
     window.setTimeout(() => triggerCharacterAction(previewActionValue as CharacterAction, 1800), 180);
-  }
-  setWorker("orchestrator", visualPreviewMode === "working" ? "workerWorking" : "workerVisualPreview");
-  if (visualPreviewMode === "working") {
-    setWorker("developer", "workerWorking");
   }
   if (["listening", "speaking", "working"].includes(visualPreviewMode)) {
     const previewConversation: Array<[LyricRole, string]> = [

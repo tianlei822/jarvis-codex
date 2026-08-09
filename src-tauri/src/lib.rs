@@ -11,7 +11,7 @@ use std::{
         Arc,
     },
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
@@ -38,15 +38,16 @@ struct AppState {
     wake_supervisor_running: AtomicBool,
     wake_pid: AtomicU32,
     wake_authorization: RwLock<String>,
+    compact_scene: AtomicBool,
     tray_menu_items: std::sync::Mutex<Option<TrayMenuItems>>,
 }
 
 #[derive(Clone)]
 struct TrayMenuItems {
-    toggle: tauri::menu::MenuItem<tauri::Wry>,
+    show: tauri::menu::MenuItem<tauri::Wry>,
     wake: tauri::menu::MenuItem<tauri::Wry>,
     stop: tauri::menu::MenuItem<tauri::Wry>,
-    more: tauri::menu::Submenu<tauri::Wry>,
+    compact: tauri::menu::MenuItem<tauri::Wry>,
     settings: tauri::menu::MenuItem<tauri::Wry>,
     quit: tauri::menu::MenuItem<tauri::Wry>,
 }
@@ -58,11 +59,34 @@ enum AppLanguage {
     En,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SceneMode {
+    Full,
+    Compact,
+}
+
+#[cfg(test)]
+mod scene_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn resizing_preserves_the_window_center() {
+        let centered = centered_scene_position(
+            tauri::PhysicalPosition::new(100, 200),
+            tauri::PhysicalSize::new(1100, 760),
+            tauri::PhysicalSize::new(550, 380),
+        );
+        assert_eq!(centered, tauri::PhysicalPosition::new(375, 390));
+    }
+}
+
 struct TrayMenuCopy {
-    toggle: &'static str,
+    show: &'static str,
     wake: &'static str,
     stop: &'static str,
-    more: &'static str,
+    compact: &'static str,
+    expand: &'static str,
     settings: &'static str,
     quit: &'static str,
 }
@@ -70,18 +94,20 @@ struct TrayMenuCopy {
 fn tray_menu_copy(language: AppLanguage) -> TrayMenuCopy {
     match language {
         AppLanguage::Zh => TrayMenuCopy {
-            toggle: "显示 / 隐藏 Jarvis",
-            wake: "唤醒并开始对话",
+            show: "打开 Jarvis",
+            wake: "开始语音对话",
             stop: "停止当前任务",
-            more: "更多",
+            compact: "紧凑场景",
+            expand: "恢复完整场景",
             settings: "设置…",
             quit: "退出 Jarvis",
         },
         AppLanguage::En => TrayMenuCopy {
-            toggle: "Show / Hide Jarvis",
-            wake: "Wake and start conversation",
+            show: "Open Jarvis",
+            wake: "Start voice conversation",
             stop: "Stop current task",
-            more: "More",
+            compact: "Compact scene",
+            expand: "Restore full scene",
             settings: "Settings…",
             quit: "Quit Jarvis",
         },
@@ -103,8 +129,8 @@ fn set_app_language(language: AppLanguage, state: State<'_, AppState>) -> Result
         return Ok(());
     };
     items
-        .toggle
-        .set_text(copy.toggle)
+        .show
+        .set_text(copy.show)
         .map_err(|error| error.to_string())?;
     items
         .wake
@@ -115,8 +141,12 @@ fn set_app_language(language: AppLanguage, state: State<'_, AppState>) -> Result
         .set_text(copy.stop)
         .map_err(|error| error.to_string())?;
     items
-        .more
-        .set_text(copy.more)
+        .compact
+        .set_text(if state.compact_scene.load(Ordering::SeqCst) {
+            copy.expand
+        } else {
+            copy.compact
+        })
         .map_err(|error| error.to_string())?;
     items
         .settings
@@ -132,6 +162,15 @@ fn set_app_language(language: AppLanguage, state: State<'_, AppState>) -> Result
 #[tauri::command]
 fn startup_is_background(state: State<'_, AppState>) -> bool {
     state.background_start
+}
+
+#[tauri::command]
+fn current_scene_mode(state: State<'_, AppState>) -> SceneMode {
+    if state.compact_scene.load(Ordering::SeqCst) {
+        SceneMode::Compact
+    } else {
+        SceneMode::Full
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -302,14 +341,170 @@ fn raise_jarvis_window(app: &AppHandle) {
     });
 }
 
-fn toggle_jarvis_window(app: &AppHandle) {
+fn centered_scene_position(
+    position: PhysicalPosition<i32>,
+    current_size: PhysicalSize<u32>,
+    target_size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    PhysicalPosition::new(
+        position.x + (current_size.width as i32 - target_size.width as i32) / 2,
+        position.y + (current_size.height as i32 - target_size.height as i32) / 2,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn set_scene_window_frame(
+    window: &tauri::WebviewWindow,
+    target_size: LogicalSize<f64>,
+) -> Result<(), String> {
+    use objc2_app_kit::NSWindow;
+
+    let native_window = window.ns_window().map_err(|error| error.to_string())?;
+    let native_window: &NSWindow = unsafe { &*native_window.cast() };
+    let mut frame = native_window.frame();
+    frame.origin.x += (frame.size.width - target_size.width) / 2.0;
+    frame.origin.y += (frame.size.height - target_size.height) / 2.0;
+    frame.size.width = target_size.width;
+    frame.size.height = target_size.height;
+    // One atomic frame mutation also prevents a transient top-left anchor.
+    native_window.setFrame_display(frame, true);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn set_scene_window_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<(), String> {
+    use objc2_app_kit::NSWindow;
+
+    let native_window = window.ns_window().map_err(|error| error.to_string())?;
+    let native_window: &NSWindow = unsafe { &*native_window.cast() };
+    native_window.setAlphaValue(alpha);
+    Ok(())
+}
+
+fn resize_scene_window(app: &AppHandle, mode: SceneMode) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+    let compact = matches!(mode, SceneMode::Compact);
+    let target_size = if compact {
+        LogicalSize::new(550.0, 380.0)
     } else {
-        raise_jarvis_window(app);
+        LogicalSize::new(1100.0, 760.0)
+    };
+    let centered_position = window
+        .outer_position()
+        .ok()
+        .zip(window.outer_size().ok())
+        .zip(window.scale_factor().ok())
+        .map(|((position, current_size), scale_factor)| {
+            centered_scene_position(
+                position,
+                current_size,
+                target_size.to_physical(scale_factor),
+            )
+        });
+
+    if compact {
+        let _ = window.set_min_size(Some(LogicalSize::new(360.0, 240.0)));
+    }
+
+    // WindowServer can retain the previous WebKit IOSurface for one frame
+    // while applying a smaller frame. Conceal the native surface for the
+    // whole swap; the renderer reveals it after the new viewport is painted.
+    #[cfg(target_os = "macos")]
+    let _ = set_scene_window_alpha(&window, 0.0);
+
+    #[cfg(target_os = "macos")]
+    let atomically_resized = set_scene_window_frame(&window, target_size).is_ok();
+    #[cfg(not(target_os = "macos"))]
+    let atomically_resized = false;
+
+    if !atomically_resized {
+        let _ = window.set_size(target_size);
+        if let Some(centered_position) = centered_position {
+            let _ = window.set_position(centered_position);
+        }
+    }
+    if !compact {
+        let _ = window.set_min_size(Some(LogicalSize::new(900.0, 600.0)));
+    }
+}
+
+fn set_scene_mode(app: &AppHandle, mode: SceneMode) {
+    let compact = matches!(mode, SceneMode::Compact);
+    let state = app.state::<AppState>();
+    state.compact_scene.store(compact, Ordering::SeqCst);
+    if let Ok(items) = state.tray_menu_items.lock() {
+        if let Some(items) = items.as_ref() {
+            let _ = items.compact.set_text(if compact {
+                localized_text("恢复完整场景", "Restore full scene")
+            } else {
+                localized_text("紧凑场景", "Compact scene")
+            });
+        }
+    }
+
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = app_handle.emit("jarvis-scene-mode", mode);
+    });
+}
+
+fn toggle_scene_mode(app: &AppHandle) -> SceneMode {
+    let compact = app.state::<AppState>().compact_scene.load(Ordering::SeqCst);
+    let mode = if compact {
+        SceneMode::Full
+    } else {
+        SceneMode::Compact
+    };
+    set_scene_mode(app, mode);
+    mode
+}
+
+#[tauri::command]
+fn toggle_compact_scene(app: AppHandle) -> SceneMode {
+    toggle_scene_mode(&app)
+}
+
+#[tauri::command]
+async fn settle_scene_window(app: AppHandle) -> Result<SceneMode, String> {
+    let state = app.state::<AppState>();
+    let mode = if state.compact_scene.load(Ordering::SeqCst) {
+        SceneMode::Compact
+    } else {
+        SceneMode::Full
+    };
+
+    let app_handle = app.clone();
+    let (settled_tx, settled_rx) = oneshot::channel::<()>();
+    app.run_on_main_thread(move || {
+        resize_scene_window(&app_handle, mode);
+        let _ = settled_tx.send(());
+    })
+    .map_err(|error| error.to_string())?;
+    settled_rx.await.map_err(|error| error.to_string())?;
+    Ok(mode)
+}
+
+#[tauri::command]
+async fn finish_scene_window_resize(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(window) = app.get_webview_window("main") else {
+            return Ok(());
+        };
+        let (finished_tx, finished_rx) = oneshot::channel::<Result<(), String>>();
+        app.run_on_main_thread(move || {
+            let _ = finished_tx.send(set_scene_window_alpha(&window, 1.0));
+        })
+        .map_err(|error| error.to_string())?;
+        finished_rx.await.map_err(|error| error.to_string())?
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Ok(())
     }
 }
 
@@ -1297,6 +1492,7 @@ pub fn run() {
             wake_supervisor_running: AtomicBool::new(false),
             wake_pid: AtomicU32::new(0),
             wake_authorization: RwLock::new("notDetermined".to_owned()),
+            compact_scene: AtomicBool::new(false),
             tray_menu_items: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
@@ -1307,6 +1503,10 @@ pub fn run() {
             consume_cold_wake,
             default_workspace,
             startup_is_background,
+            current_scene_mode,
+            toggle_compact_scene,
+            settle_scene_window,
+            finish_scene_window_resize,
             request_microphone_permission,
             start_jarvis,
             list_codex_voices,
@@ -1324,8 +1524,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             use tauri::{
-                menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
-                tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+                menu::{Menu, MenuItem, PredefinedMenuItem},
+                tray::TrayIconBuilder,
             };
             use tauri_plugin_autostart::MacosLauncher;
             #[cfg(target_os = "macos")]
@@ -1359,29 +1559,37 @@ pub fn run() {
                 )?;
             }
 
-            let toggle_item =
-                MenuItem::with_id(app, "tray-toggle", "显示 / 隐藏 Jarvis", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "tray-show", "打开 Jarvis", true, None::<&str>)?;
             let wake_item =
-                MenuItem::with_id(app, "tray-wake", "唤醒并开始对话", true, None::<&str>)?;
+                MenuItem::with_id(app, "tray-wake", "开始语音对话", true, None::<&str>)?;
             let stop_item =
                 MenuItem::with_id(app, "tray-stop", "停止当前任务", true, None::<&str>)?;
+            let compact_item =
+                MenuItem::with_id(app, "tray-compact", "紧凑场景", true, None::<&str>)?;
             let settings_item =
                 MenuItem::with_id(app, "tray-settings", "设置…", true, None::<&str>)?;
-            let separator = PredefinedMenuItem::separator(app)?;
+            let primary_separator = PredefinedMenuItem::separator(app)?;
+            let quit_separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "tray-quit", "退出 Jarvis", true, None::<&str>)?;
-            let more_menu = Submenu::with_items(
+            let tray_menu = Menu::with_items(
                 app,
-                "更多",
-                true,
-                &[&toggle_item, &settings_item, &separator, &quit_item],
+                &[
+                    &show_item,
+                    &wake_item,
+                    &stop_item,
+                    &primary_separator,
+                    &compact_item,
+                    &settings_item,
+                    &quit_separator,
+                    &quit_item,
+                ],
             )?;
-            let tray_menu = Menu::with_items(app, &[&wake_item, &stop_item, &more_menu])?;
             if let Ok(mut menu_items) = app.state::<AppState>().tray_menu_items.lock() {
                 *menu_items = Some(TrayMenuItems {
-                    toggle: toggle_item.clone(),
+                    show: show_item.clone(),
                     wake: wake_item.clone(),
                     stop: stop_item.clone(),
-                    more: more_menu.clone(),
+                    compact: compact_item.clone(),
                     settings: settings_item.clone(),
                     quit: quit_item.clone(),
                 });
@@ -1392,21 +1600,13 @@ pub fn run() {
                 .icon_as_template(true)
                 .menu(&tray_menu)
                 .tooltip("Jarvis Codex")
-                .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    // Left click restores the session directly: show the
-                    // window, undo minimize, and focus it.
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        raise_jarvis_window(tray.app_handle());
-                    }
-                })
+                .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "tray-toggle" => toggle_jarvis_window(app),
+                    "tray-show" => raise_jarvis_window(app),
+                    "tray-compact" => {
+                        toggle_scene_mode(app);
+                        raise_jarvis_window(app);
+                    }
                     "tray-wake" => {
                         raise_jarvis_window(app);
                         let _ = app.emit("jarvis-tray-wake", ());
@@ -1415,6 +1615,9 @@ pub fn run() {
                         let _ = app.emit("jarvis-tray-stop", ());
                     }
                     "tray-settings" => {
+                        if app.state::<AppState>().compact_scene.load(Ordering::SeqCst) {
+                            set_scene_mode(app, SceneMode::Full);
+                        }
                         raise_jarvis_window(app);
                         let _ = app.emit("jarvis-tray-settings", ());
                     }
