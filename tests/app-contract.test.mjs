@@ -437,12 +437,13 @@ test("the app and audio listener share a simple Jarvis line icon", () => {
   assert.equal(appIcon.readUInt32BE(16), 512);
   assert.equal(appIcon.readUInt32BE(20), 512);
   assertMatches(wakeHelperInfo, [
-    /<key>CFBundleIconFile<\/key>\s*<string>JarvisWakeListener<\/string>/,
+    /<key>CFBundleIconFile<\/key>\s*<string>icon\.icns<\/string>/,
   ]);
   assertMatches(wakeBuildScript, [
     /resource_dir="\$app_dir\/Contents\/Resources"/,
     /mkdir -p "\$binary_dir" "\$resource_dir"/,
-    /cp "\$project_dir\/src-tauri\/icons\/icon\.icns" "\$resource_dir\/JarvisWakeListener\.icns"/,
+    /rm -f "\$resource_dir\/JarvisWakeListener\.icns"/,
+    /cp "\$project_dir\/src-tauri\/icons\/icon\.icns" "\$resource_dir\/icon\.icns"/,
   ]);
 });
 
