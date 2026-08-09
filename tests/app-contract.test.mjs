@@ -304,8 +304,11 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
     /fn settle_scene_window/,
     /fn finish_scene_window_resize/,
     /finished_webview\.takeSnapshotWithConfiguration_completionHandler/,
-    /webview\.setAlphaValue\(1\.0\)/,
+    /const SCENE_LIVE_SURFACE_PRIME_ALPHA: f64 = 0\.01/,
+    /const SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS: u64 = 50/,
     /hide_scene_snapshot_overlay\(\)/,
+    /primed_webview\.setAlphaValue\(SCENE_LIVE_SURFACE_PRIME_ALPHA\);\s*if let Ok\(mut sender\) = finished_tx\.lock\(\)/,
+    /tokio::time::sleep\(Duration::from_millis\(\s*SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS\s*,?\s*\)\)\s*\.await;[\s\S]*?set_scene_webview_alpha\(&window, 1\.0\)\.await\?;[\s\S]*?app\.run_on_main_thread\(move \|\| \{\s*hide_scene_snapshot_overlay\(\)/,
     /let mode = if state\.compact_scene\.load\(Ordering::SeqCst\) \{\s*SceneMode::Compact\s*\} else \{\s*SceneMode::Full\s*\}/,
     /let \(settled_tx, settled_rx\) = oneshot::channel::<Result<\(\), String>>\(\)/,
     /resize_scene_window\(&app_handle, mode\)/,
@@ -348,6 +351,7 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
   assert.doesNotMatch(backend, /window\.center\(\)/);
   assert.doesNotMatch(backend, /animate_scene_window|SCENE_FRAME_INTERVAL_NS|scene_transition_ease|interpolate_scene_frame|MissedTickBehavior|scene_animation_generation/);
   assert.doesNotMatch(backend, /setFrame_display\(frame, false\)/);
+  assert.doesNotMatch(backend, /revealed_webview\.setAlphaValue\(1\.0\)/);
   assert.equal(backend.match(/setFrame_display/g)?.length, 1);
   assert.equal(backend.match(/takeSnapshotWithConfiguration_completionHandler/g)?.length, 2);
   assert.match(cargoManifest, /objc2-app-kit[^\n]*features = \[[^\]]*"NSImage"[^\]]*"NSImageView"[^\]]*"NSView"[^\]]*"NSWindow"/);

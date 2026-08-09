@@ -38,9 +38,12 @@ input share this runtime.
 - Full/compact scene resizing uses an independent native source-snapshot
   overlay around the conceal-resize-target-snapshot-reveal transaction. The
   target snapshot callback is the post-resize render barrier, so the handoff
-  does not depend on animation frames from a fully occluded WebView. The
-  overlay preserves continuity while the original WKWebView is transparent,
-  so WindowServer can expose neither a stale IOSurface nor the desktop gap. See
+  does not depend on animation frames from a fully occluded WebView. The host
+  primes the WebView behind the overlay at 1% alpha for a 50-millisecond
+  live-surface handoff, then restores full alpha before removing the overlay on
+  the main thread. The non-zero prime makes WindowServer commit the replacement
+  IOSurface without visibly leaking stale content through transparent snapshot
+  pixels, preserving continuity without a desktop gap. See
   [ADR-001](decisions/001-macos-webview-resize-surface-swap.md).
 - STOP interrupts active turns, ends Voice and rearms the listener.
 

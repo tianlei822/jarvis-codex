@@ -402,6 +402,12 @@ std::thread_local! {
 }
 
 #[cfg(target_os = "macos")]
+const SCENE_LIVE_SURFACE_PRIME_ALPHA: f64 = 0.01;
+
+#[cfg(target_os = "macos")]
+const SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS: u64 = 50;
+
+#[cfg(target_os = "macos")]
 fn set_scene_window_frame(
     window: &tauri::WebviewWindow,
     target_size: LogicalSize<f64>,
@@ -697,15 +703,17 @@ async fn finish_scene_window_resize(app: AppHandle) -> Result<(), String> {
             // barrier even when the independent source snapshot fully occludes
             // the resized WebView and requestAnimationFrame has been suspended.
             let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
-            let revealed_webview = finished_webview.clone();
+            let primed_webview = finished_webview.clone();
             let completion = RcBlock::new(move |image: *mut NSImage, _error| {
                 let result = if image.is_null() {
                     Err("WebKit did not render the target scene snapshot".to_owned())
                 } else {
                     Ok(())
                 };
-                revealed_webview.setAlphaValue(1.0);
-                hide_scene_snapshot_overlay();
+                // A non-zero alpha makes WindowServer commit the target live
+                // surface. Keep it visually negligible because transparent
+                // pixels in the source snapshot cannot occlude a stale surface.
+                primed_webview.setAlphaValue(SCENE_LIVE_SURFACE_PRIME_ALPHA);
                 if let Ok(mut sender) = finished_tx.lock() {
                     if let Some(sender) = sender.take() {
                         let _ = sender.send(result);
@@ -724,17 +732,32 @@ async fn finish_scene_window_resize(app: AppHandle) -> Result<(), String> {
             return Err(error.to_string());
         }
 
-        match timeout(Duration::from_millis(1_200), finished_rx).await {
-            Ok(Ok(result)) => result?,
-            Ok(Err(_)) => {
-                return Err("The target scene snapshot callback was interrupted".to_owned())
-            }
-            Err(_) => {
-                let _ = set_scene_webview_alpha(&window, 1.0).await;
-                let _ = app.run_on_main_thread(hide_scene_snapshot_overlay);
-                return Err("The target scene snapshot timed out".to_owned());
-            }
+        let target_result = match timeout(Duration::from_millis(1_200), finished_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The target scene snapshot callback was interrupted".to_owned()),
+            Err(_) => Err("The target scene snapshot timed out".to_owned()),
+        };
+        if let Err(error) = target_result {
+            let _ = set_scene_webview_alpha(&window, 1.0).await;
+            let _ = app.run_on_main_thread(hide_scene_snapshot_overlay);
+            return Err(error);
         }
+
+        // Keep the snapshot in front while the minimally visible WebView
+        // commits its target IOSurface. Fifty milliseconds covers three 60 Hz
+        // compositor frames; the 1% prime cannot visibly leak stale content
+        // through the snapshot's transparent pixels.
+        tokio::time::sleep(Duration::from_millis(SCENE_LIVE_SURFACE_HANDOFF_DELAY_MS)).await;
+        set_scene_webview_alpha(&window, 1.0).await?;
+        let (overlay_hidden_tx, overlay_hidden_rx) = oneshot::channel::<()>();
+        app.run_on_main_thread(move || {
+            hide_scene_snapshot_overlay();
+            let _ = overlay_hidden_tx.send(());
+        })
+        .map_err(|error| error.to_string())?;
+        overlay_hidden_rx
+            .await
+            .map_err(|_| "The scene snapshot handoff was interrupted".to_owned())?;
     }
 
     #[cfg(not(target_os = "macos"))]
