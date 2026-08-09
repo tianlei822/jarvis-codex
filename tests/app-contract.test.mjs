@@ -71,8 +71,14 @@ test("wake phrase startup keeps native permissions and manual autostart", () => 
 
 test("wake listener recovers when another audio client changes the input pipeline", () => {
   assertMatches(wakeHelper, [
+    /private var audioEngine = AVAudioEngine\(\)/,
     /request\.contextualStrings = contextualPhrases/,
     /recognitionGeneration/,
+    /replaceAudioEngine\(\)/,
+    /audioEngine = AVAudioEngine\(\)/,
+    /buffer\.frameLength > 0/,
+    /markAudioReady\(for: generation\)/,
+    /readyGeneration == generation/,
     /result\.isFinal/,
     /scheduleRecognitionRestart/,
     /recognitionHealthCheckInterval/,
