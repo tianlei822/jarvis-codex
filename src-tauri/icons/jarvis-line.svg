@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Jarvis line-art helmet">
+  <rect x="64" y="64" width="896" height="896" rx="220" fill="#061018"/>
+  <rect x="88" y="88" width="848" height="848" rx="198" fill="none" stroke="#123a4a" stroke-width="12"/>
+  <g id="jarvis-line-art" fill="none" stroke="#6be7ff" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="30" d="M512 184 342 236 244 382l34 306 112 132h244l112-132 34-306-98-146z"/>
+    <path stroke-width="22" d="m512 184-58 150 58 72 58-72z"/>
+    <path stroke-width="22" d="m342 236 44 174-108 92m404-266-44 174 108 92"/>
+    <path stroke-width="34" d="m320 500 132 32-62 60-98-38m412-54-132 32 62 60 98-38"/>
+    <path stroke-width="22" d="m390 592 42 116 80 54 80-54 42-116"/>
+    <path stroke-width="22" d="M432 708h160M390 820l52-86m192 86-52-86"/>
+    <path stroke-width="16" d="M512 406v166m-58 170 58 20 58-20"/>
+  </g>
+  <path d="m512 264 28 42-28 42-28-42z" fill="#6be7ff"/>
+</svg>

@@ -10,9 +10,16 @@ const backend = await read("../src-tauri/src/lib.rs");
 const cargoManifest = await read("../src-tauri/Cargo.toml");
 const tauriConfig = JSON.parse(await read("../src-tauri/tauri.conf.json"));
 const wakeHelper = await read("../src-tauri/wake-helper/JarvisWakeListener.swift");
+const wakeHelperInfo = await read("../src-tauri/wake-helper/Info.plist");
+const wakeBuildScript = await read("../scripts/build-wake-helper.sh");
 const entitlements = await read("../src-tauri/Entitlements.plist");
 const helperEntitlements = await read("../src-tauri/wake-helper/Entitlements.plist");
 const infoPlist = await read("../src-tauri/Info.plist");
+const agentsInstructions = await read("../AGENTS.md");
+const architecture = await read("../docs/ARCHITECTURE.md");
+const resizeDecision = await read("../docs/decisions/001-macos-webview-resize-surface-swap.md");
+const appIconSource = await read("../src-tauri/icons/jarvis-line.svg");
+const appIcon = await readFile(new URL("../src-tauri/icons/icon.png", import.meta.url));
 const trayIcon = await readFile(new URL("../src-tauri/icons/tray-template.png", import.meta.url));
 
 function assertMatches(source, patterns) {
@@ -39,6 +46,10 @@ test("wake phrase startup keeps native permissions and manual autostart", () => 
     /const attempts = coldStart \? 6 : 1/,
     /consume_cold_wake/,
     /request_microphone_permission/,
+    /async function stopDirectVoiceAndRearm\(\)/,
+    /if \(state\.directVoice\?\.voiceActive \|\| peer\) void stopDirectVoiceAndRearm\(\)/,
+    /async function recoverFailedVoiceConnection\(connection: RTCPeerConnection\)/,
+    /connection\.connectionState === "failed"[\s\S]*?void recoverFailedVoiceConnection\(connection\)/,
     /const AUTOSTART_POLICY_KEY = "jarvis\.autostartPolicy:v1"/,
     /localStorage\.setItem\(AUTOSTART_POLICY_KEY, "manual"\)/,
   ]);
@@ -49,7 +60,36 @@ test("wake phrase startup keeps native permissions and manual autostart", () => 
   ]);
   assert.match(entitlements, /com\.apple\.security\.device\.audio-input/);
   assert.match(helperEntitlements, /com\.apple\.security\.device\.audio-input/);
+  assertMatches(backend, [
+    /fn raise_jarvis_window_after_wake/,
+    /sleep\(Duration::from_millis\(450\)\)\.await;\s*raise_jarvis_window\(&app\)/,
+    /Some\("wake"\)[\s\S]*?raise_jarvis_window_after_wake\(&app\)/,
+    /async fn consume_cold_wake[\s\S]*?raise_jarvis_window_after_wake\(&app\)/,
+  ]);
   assert.doesNotMatch(frontend, /invoke\("set_autostart", \{ enabled: true \}\)/);
+});
+
+test("wake listener recovers when another audio client changes the input pipeline", () => {
+  assertMatches(wakeHelper, [
+    /request\.contextualStrings = contextualPhrases/,
+    /recognitionGeneration/,
+    /result\.isFinal/,
+    /scheduleRecognitionRestart/,
+    /recognitionHealthCheckInterval/,
+    /scheduleRecognitionHealthCheck/,
+    /AVAudioEngineConfigurationChange/,
+    /"type": "restarting"/,
+  ]);
+  assert.match(
+    backend,
+    /Some\("restarting"\)\s*=>\s*\{\s*state\.wake_ready\.store\(false/,
+  );
+  assertMatches(agentsInstructions, [
+    /## macOS Wake Listener Experience/,
+    /different bundle identifiers, executable names, event-file prefixes, and exact-name `pkill -x` targets/,
+    /AVAudioEngineConfigurationChange/,
+    /Do not solve cross-app contention with a shared lock/,
+  ]);
 });
 
 test("threads, workspaces, and permission profiles remain resumable", () => {
@@ -186,6 +226,8 @@ test("remote speech drives the jaw with an accessible reduced-motion fallback", 
 test("frameless controls and settings remain compact and keyboard reachable", () => {
   assertMatches(frontend, [
     /id="window-drag-handle" class="window-drag-handle"/,
+    /<header class="history-header" data-window-drag-surface>/,
+    /<header class="settings-header" data-window-drag-surface>/,
     /id="settings-dialog" class="settings-dialog" tabindex="-1"/,
     /id="mic"[^>]*data-i18n-aria-label="voiceControl"[^>]*aria-label=/,
     /id="stop"[^>]*data-i18n-aria-label="stop"[^>]*aria-label=/,
@@ -193,11 +235,17 @@ test("frameless controls and settings remain compact and keyboard reachable", ()
     /settings\.focus\(\{ preventScroll: true \}\)/,
     /quitButton\.textContent = "✓"/,
     /quitButton\.setAttribute\("aria-label", t\("confirmQuit"\)\)/,
+    /target\?\.closest\("button, input, select, textarea, a, label"\)/,
+    /target\?\.closest\("\.window-drag-handle, \.character-rig, \[data-window-drag-surface\]"\)/,
   ]);
   assertMatches(styles, [
+    /\.settings-dialog\{[^}]*height:min\(74vh,590px\)[^}]*max-height:calc\(100vh - 96px\)/,
     /\.settings-dialog::backdrop\{[^}]*background:transparent/,
     /\.settings-body\{[^}]*overflow-y:auto/,
+    /\.settings-actions\{[^}]*margin:0 12px 12px[^}]*padding:6px 8px[^}]*border:1px solid rgba\(55,193,227,\.3\)[^}]*border-radius:10px/,
+    /\.settings-actions button\{[^}]*min-height:30px[^}]*padding:5px 9px/,
     /\.window-drag-handle\{[^}]*pointer-events:auto/,
+    /\[data-window-drag-surface\]\{[^}]*cursor:grab[^}]*user-select:none/,
   ]);
   assert.doesNotMatch(frontend, /class="wide"[^>]*><dt data-i18n="workspace"/);
   assert.equal(tauriConfig.app.windows[0].minWidth, 900);
@@ -233,17 +281,27 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
     /window\.scale_factor\(\)/,
     /window\.set_position\(centered_position\)/,
     /fn set_scene_window_frame/,
-    /fn set_scene_window_alpha/,
-    /native_window\.setAlphaValue\(alpha\)/,
-    /set_scene_window_alpha\(&window, 0\.0\)/,
+    /async fn set_scene_webview_alpha/,
+    /webview\.setAlphaValue\(alpha\)/,
+    /thread_local!\s*\{[\s\S]*?SCENE_SNAPSHOT_OVERLAY/,
+    /fn show_scene_snapshot_overlay/,
+    /WKWebView/,
+    /takeSnapshotWithConfiguration_completionHandler/,
+    /NSImageView::imageViewWithImage/,
+    /NSWindow::initWithContentRect_styleMask_backing_defer/,
+    /overlay\.orderWindow_relativeTo\(\s*NSWindowOrderingMode::Above,\s*native_window\.windowNumber\(\),?\s*\)/,
     /native_window\.setFrame_display\(frame, true\)/,
+    /fn prepare_scene_window_resize/,
+    /set_scene_webview_alpha\(&window, 0\.0\)\.await/,
     /let atomically_resized = set_scene_window_frame\(&window, target_size\)\.is_ok\(\)/,
     /if !atomically_resized \{\s*let _ = window\.set_size\(target_size\);\s*if let Some\(centered_position\) = centered_position \{\s*let _ = window\.set_position\(centered_position\);/,
     /fn settle_scene_window/,
     /fn finish_scene_window_resize/,
-    /set_scene_window_alpha\(&window, 1\.0\)/,
+    /finished_webview\.takeSnapshotWithConfiguration_completionHandler/,
+    /webview\.setAlphaValue\(1\.0\)/,
+    /hide_scene_snapshot_overlay\(\)/,
     /let mode = if state\.compact_scene\.load\(Ordering::SeqCst\) \{\s*SceneMode::Compact\s*\} else \{\s*SceneMode::Full\s*\}/,
-    /let \(settled_tx, settled_rx\) = oneshot::channel::<\(\)>\(\)/,
+    /let \(settled_tx, settled_rx\) = oneshot::channel::<Result<\(\), String>>\(\)/,
     /resize_scene_window\(&app_handle, mode\)/,
     /settled_rx\.await/,
     /fn set_scene_mode[\s\S]*?let _ = app_handle\.emit\("jarvis-scene-mode", mode\)/,
@@ -276,33 +334,39 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
     /#scene-toggle\{[^}]*padding:0[^}]*display:grid[^}]*place-items:center[^}]*line-height:0[^}]*opacity:0[^}]*pointer-events:none/,
     /\.shell\[data-scene="full"\]:has\(\.character-rig:hover\) #scene-toggle,[^}]*\.shell\[data-scene="full"\]\.controls-visible #scene-toggle,[^}]*\.shell\[data-scene="full"\] #scene-toggle:focus-visible\{[^}]*opacity:1[^}]*pointer-events:auto/,
     /#scene-toggle svg\{[^}]*display:block[^}]*margin:0/,
-    /\.shell\[data-scene="compact"\] \.mic\{[^}]*left:50%[^}]*top:calc\(50% \+ var\(--rig-half-height\) - 21px\)[^}]*bottom:auto[^}]*pointer-events:auto/,
+    /\.mic\{[^}]*left:calc\(50% - var\(--rig-half-width\)\)[^}]*top:calc\(100% - var\(--dock-bottom\) - 56px\)[^}]*bottom:auto[^}]*transition:[^}]*left var\(--scene-transition-duration\) var\(--scene-transition-easing\)[^}]*top var\(--scene-transition-duration\) var\(--scene-transition-easing\)/,
+    /\.shell\[data-scene-transition\] \.controls\{[^}]*transition:opacity var\(--scene-transition-duration\) var\(--scene-transition-easing\)/,
+    /\.shell\[data-scene="compact"\] \.mic\{[^}]*left:calc\(50% - 28px\)[^}]*top:calc\(50% \+ var\(--rig-half-height\) - 21px\)[^}]*opacity:0[^}]*pointer-events:none/,
+    /\.shell\[data-scene="compact"\]:hover \.mic,[^}]*\.shell\[data-scene="compact"\]\.controls-visible \.mic,[^}]*\.shell\[data-scene="compact"\] \.mic:focus-visible\{[^}]*opacity:\.88[^}]*pointer-events:auto/,
   ]);
   assert.doesNotMatch(backend, /window\.center\(\)/);
   assert.doesNotMatch(backend, /animate_scene_window|SCENE_FRAME_INTERVAL_NS|scene_transition_ease|interpolate_scene_frame|MissedTickBehavior|scene_animation_generation/);
   assert.doesNotMatch(backend, /setFrame_display\(frame, false\)/);
   assert.equal(backend.match(/setFrame_display/g)?.length, 1);
-  assert.match(cargoManifest, /objc2-app-kit[^\n]*features = \[[^\]]*"NSResponder"[^\]]*"NSWindow"/);
-  assert.doesNotMatch(cargoManifest, /objc2-app-kit[^\n]*features = \[[^\]]*"NSView"/);
+  assert.equal(backend.match(/takeSnapshotWithConfiguration_completionHandler/g)?.length, 2);
+  assert.match(cargoManifest, /objc2-app-kit[^\n]*features = \[[^\]]*"NSImage"[^\]]*"NSImageView"[^\]]*"NSView"[^\]]*"NSWindow"/);
+  assert.match(cargoManifest, /objc2-web-kit[^\n]*features = \[[^\]]*"WKSnapshotConfiguration"[^\]]*"WKWebView"/);
   assert.doesNotMatch(styles, /\.shell\[data-scene="compact"\] \.character-rig\{top:43%\}/);
   assert.doesNotMatch(styles, /@keyframes (?:minimal-character-float|gesture-[^{]+)\{[^}]*translate\([^)]*%/);
   assert.doesNotMatch(styles, /@keyframes scene-(?:contract|expand)/);
   assert.match(frontend, /const SCENE_TRANSITION_MS = 420/);
   assert.match(frontend, /function beginSceneTransition\(nextMode: SceneMode\)/);
-  assert.match(frontend, /function nextScenePaint\(\) \{\s*return new Promise<void>\(\(resolve\) => requestAnimationFrame\(\(\) => resolve\(\)\)\);\s*\}/);
-  assert.match(frontend, /const SCENE_RESIZE_FADE_FALLBACK_MS = 80/);
-  assert.match(frontend, /const avatarWindow = \$<HTMLElement>\("\.avatar-window"\)/);
-  assert.match(frontend, /async function resizeSceneWindowWithContentHidden\(nextMode: SceneMode\)/);
-  assert.match(frontend, /avatarWindow\.addEventListener\("transitionend", finish, \{ once: true \}\)/);
-  assert.match(frontend, /window\.setTimeout\(finish, SCENE_RESIZE_FADE_FALLBACK_MS\)/);
-  assert.match(frontend, /shell\.setAttribute\("data-scene-resize", nextMode\);\s*await waitForSceneResizeFade\(\);\s*const appliedMode = await settleSceneWindow\(\);[\s\S]*?await nextScenePaint\(\);\s*await nextScenePaint\(\);\s*await invoke\("finish_scene_window_resize"\);/);
-  assert.match(frontend, /if \(nextMode === "compact"\) \{\s*if \(!await resizeSceneWindowWithContentHidden\(nextMode\)\) return;[\s\S]*?prepareVisualParticlesForCurrentScene\(\);/);
-  assert.match(frontend, /async function applyBackendSceneMode\(nextMode: SceneMode\)[\s\S]*?if \(state\.sceneMode === "compact" && nextMode === "full"\) \{[\s\S]*?if \(!await resizeSceneWindowWithContentHidden\(nextMode\)\) return;[\s\S]*?setSceneMode\(nextMode\);/);
+  assert.match(frontend, /await invoke<SceneMode>\("prepare_scene_window_resize"\)/);
+  assert.match(frontend, /async function waitForSceneViewport\(mode: SceneMode\)/);
+  assert.match(frontend, /window\.addEventListener\("resize", inspectViewport\)/);
+  assert.match(frontend, /async function resizeSceneWindow\(nextMode: SceneMode, beforeReveal\?: \(\) => void\)/);
+  assert.match(frontend, /const preparedMode = await prepareSceneWindowResize\(\);[\s\S]*?const appliedMode = await settleSceneWindow\(\);/);
+  assert.match(frontend, /await waitForSceneViewport\(nextMode\);\s*beforeReveal\?\.\(\);[\s\S]*?void characterRig\.clientWidth;\s*try\s*\{\s*await invoke\("finish_scene_window_resize"\);/);
+  assert.doesNotMatch(frontend, /function nextScenePaint\(\)/);
+  assert.match(frontend, /if \(nextMode === "compact"\) \{\s*if \(!await resizeSceneWindow\(nextMode\)\) return;[\s\S]*?prepareVisualParticlesForCurrentScene\(\);/);
+  assert.match(frontend, /async function completeSceneTransition\(nextMode: SceneMode\)[\s\S]*?sceneToggleButton\.disabled = false;\s*if \(nextMode === "compact"\) scheduleControlsHide\(\);/);
+  assert.match(frontend, /async function applyBackendSceneMode\(nextMode: SceneMode\)[\s\S]*?if \(state\.sceneMode === "compact" && nextMode === "full"\) \{[\s\S]*?if \(!await resizeSceneWindow\(nextMode, \(\) => setSceneMode\(nextMode\)\)\) return;/);
   assert.match(frontend, /function prepareVisualParticlesForCurrentScene\(\) \{\s*if \(particleResizeTimer !== undefined\) window\.clearTimeout\(particleResizeTimer\);\s*particleResizeTimer = undefined;\s*prepareVisualParticles\(\);\s*\}/);
   assert.match(frontend, /}, SCENE_TRANSITION_MS\);/);
-  assert.match(styles, /\.avatar-window\{[^}]*opacity:1[^}]*transition:opacity \.12s ease/);
-  assert.match(styles, /\.shell\[data-scene-resize\] \.avatar-window\{opacity:0;transition:opacity \.03s ease\}/);
-  assert.doesNotMatch(styles, /\.shell::after|data-scene-resize\]::after/);
+  assert.doesNotMatch(frontend, /createSceneHandoff|cloneNode\(true\)|data-scene-handoff/);
+  assert.doesNotMatch(styles, /scene-handoff|data-scene-resize/);
+  assert.doesNotMatch(styles, /\.shell\[data-scene="compact"\] \.mic\{[^}]*translateX/);
+  assert.doesNotMatch(styles, /\.shell\[data-scene="compact"\] \.mic\.active\{[^}]*pointer-events:auto/);
   assert.doesNotMatch(frontend, /\n  setSceneMode\(nextSceneMode\);\n  try \{/);
   assert.match(frontend, /if \(shell\.hasAttribute\("data-scene-transition"\)\) \{\s*requestAnimationFrame\(drawParticleField\);\s*return;/);
   assert.doesNotMatch(backend, /fn toggle_scene_mode[\s\S]*?raise_jarvis_window\(app\);[\s\S]*?mode\s*\}/);
@@ -313,6 +377,19 @@ test("a quarter-area compact scene keeps Jarvis, voice control, and a restore co
     /restoreFullScene: "恢复完整场景"/,
     /restoreFullScene: "Restore full scene"/,
   ]);
+  assertMatches(architecture, [
+    /independent native source-snapshot\s+overlay/,
+    /target snapshot callback is the post-resize render barrier/,
+    /ADR-001/,
+  ]);
+  assertMatches(resizeDecision, [
+    /WKWebView\s+`takeSnapshot/,
+    /independent borderless `NSWindow`/,
+    /second WKWebView snapshot at the target viewport/,
+    /occluded WebView suspends `requestAnimationFrame`/,
+    /native snapshot owns the visible pixels while the original\s+WKWebView is transparent/,
+    /screen-composited recording/,
+  ]);
 });
 
 test("the accessory app exposes a deterministic, task-grouped status-bar menu", () => {
@@ -320,7 +397,9 @@ test("the accessory app exposes a deterministic, task-grouped status-bar menu", 
   assertMatches(backend, [
     /ActivationPolicy::Accessory/,
     /Menu::with_items\(\s*app,\s*&\[\s*&show_item,\s*&wake_item,\s*&stop_item,\s*&primary_separator,\s*&compact_item,\s*&settings_item,\s*&quit_separator,\s*&quit_item/,
-    /"tray-show" => raise_jarvis_window\(app\)/,
+    /fn raise_jarvis_window_after_menu/,
+    /sleep\(Duration::from_millis\(80\)\)\.await;\s*raise_jarvis_window\(&app\)/,
+    /"tray-show" => raise_jarvis_window_after_menu\(app\)/,
     /show: "打开 Jarvis"/,
     /show: "Open Jarvis"/,
     /\.show_menu_on_left_click\(true\)/,
@@ -333,6 +412,44 @@ test("the accessory app exposes a deterministic, task-grouped status-bar menu", 
   assert.equal(trayIcon.readUInt32BE(16), 36);
   assert.equal(trayIcon.readUInt32BE(20), 36);
   assert.equal(trayIcon[25], 6);
+});
+
+test("the app and audio listener share a simple Jarvis line icon", () => {
+  assertMatches(appIconSource, [
+    /viewBox="0 0 1024 1024"/,
+    /id="jarvis-line-art"/,
+    /stroke-linecap="round"/,
+    /aria-label="Jarvis line-art helmet"/,
+  ]);
+  assert.doesNotMatch(appIconSource, /<image|base64|filter=/);
+  assert.equal(appIcon.readUInt32BE(16), 512);
+  assert.equal(appIcon.readUInt32BE(20), 512);
+  assertMatches(wakeHelperInfo, [
+    /<key>CFBundleIconFile<\/key>\s*<string>JarvisWakeListener<\/string>/,
+  ]);
+  assertMatches(wakeBuildScript, [
+    /resource_dir="\$app_dir\/Contents\/Resources"/,
+    /mkdir -p "\$binary_dir" "\$resource_dir"/,
+    /cp "\$project_dir\/src-tauri\/icons\/icon\.icns" "\$resource_dir\/JarvisWakeListener\.icns"/,
+  ]);
+});
+
+test("secondary launches reuse the existing app and cleanup preserves the launcher bundle", () => {
+  assertMatches(backend, [
+    /fn should_raise_second_instance\(arguments: &\[String\]\) -> bool/,
+    /tauri_plugin_single_instance::init\(\s*\|app, arguments, _cwd\|/,
+    /if should_raise_second_instance\(&arguments\) \{\s*raise_jarvis_window\(app\);\s*\}/,
+  ]);
+  assert.match(
+    backend,
+    /let mut builder = tauri::Builder::default\(\);[\s\S]*?builder = builder\.plugin\(tauri_plugin_single_instance::init[\s\S]*?let app = builder\s*\.manage\(AppState/,
+  );
+  assert.match(cargoManifest, /tauri-plugin-single-instance\s*=\s*"2\.4\.3"/);
+  assertMatches(agentsInstructions, [
+    /~\/\.local\/bin\/jarvis/,
+    /src-tauri\/target\/release\/bundle\/macos\/Jarvis Codex\.app/,
+    /Do not delete either launcher dependency during cleanup/,
+  ]);
 });
 
 test("localized status-bar copy and renderer copy stay synchronized", () => {

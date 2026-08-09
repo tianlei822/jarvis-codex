@@ -17,13 +17,22 @@ test("realtime input echoes do not duplicate a typed command", () => {
   assert.equal(deduper.accept("user", "Run the tests", "realtime", 1_500), false);
 });
 
-test("the same text remains valid as a later message from the same stream", () => {
+test("back-to-back realtime transcript retransmissions are suppressed", () => {
   const deduper = new TranscriptDeduper();
 
   assert.equal(deduper.accept("user", "Yes", "realtime", 1_000), true);
-  assert.equal(deduper.accept("user", "Yes", "realtime", 2_000), true);
-  assert.equal(deduper.accept("system", "Ready", "system", 3_000), true);
-  assert.equal(deduper.accept("system", "Ready", "system", 4_000), true);
+  assert.equal(deduper.accept("user", "Yes", "realtime", 2_000), false);
+  assert.equal(deduper.accept("user", "Yes", "realtime", 4_500), false);
+  assert.equal(deduper.accept("user", "Yes", "realtime", 9_000), true);
+});
+
+test("system messages and later realtime repetitions remain valid", () => {
+  const deduper = new TranscriptDeduper();
+
+  assert.equal(deduper.accept("system", "Ready", "system", 1_000), true);
+  assert.equal(deduper.accept("system", "Ready", "system", 2_000), true);
+  assert.equal(deduper.accept("jarvis", "Still here.", "realtime", 3_000), true);
+  assert.equal(deduper.accept("jarvis", "Still here.", "realtime", 8_000), true);
 });
 
 test("different text and expired cross-stream text are not suppressed", () => {
