@@ -9,14 +9,28 @@ final class WakeListener {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var hasWoken = false
+    private var recognitionGeneration = 0
+    private var restartWorkItem: DispatchWorkItem?
+    private var healthCheckWorkItem: DispatchWorkItem?
+    private var configurationObserver: NSObjectProtocol?
     private let eventFile: URL?
     private let hostApp: URL?
+    private let recognitionRestartDelay: TimeInterval = 0.35
+    private let recognitionHealthCheckInterval: TimeInterval = 10
 
     private let phrases = [
         "嗨jarvis",
         "嘿jarvis",
         "hijarvis",
         "heyjarvis",
+        "嗨贾维斯",
+        "嘿贾维斯",
+    ]
+    private let contextualPhrases = [
+        "嗨 Jarvis",
+        "嘿 Jarvis",
+        "Hi Jarvis",
+        "Hey Jarvis",
         "嗨贾维斯",
         "嘿贾维斯",
     ]
@@ -37,6 +51,20 @@ final class WakeListener {
             hostApp = URL(fileURLWithPath: CommandLine.arguments[index + 1])
         } else {
             hostApp = nil
+        }
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.task != nil else { return }
+            self.scheduleRecognitionRestart()
+        }
+    }
+
+    deinit {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
         }
     }
 
@@ -87,6 +115,12 @@ final class WakeListener {
     }
 
     private func startRecognition() {
+        restartWorkItem?.cancel()
+        restartWorkItem = nil
+        healthCheckWorkItem?.cancel()
+        healthCheckWorkItem = nil
+        recognitionGeneration += 1
+        let generation = recognitionGeneration
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -96,6 +130,7 @@ final class WakeListener {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        request.contextualStrings = contextualPhrases
         guard recognizer?.supportsOnDeviceRecognition == true else {
             emit(["type": "error", "message": "on-device speech recognition unavailable"])
             exit(7)
@@ -119,40 +154,105 @@ final class WakeListener {
             exit(5)
         }
 
-        emit(["type": "ready"])
         task = recognizer?.recognitionTask(with: request) { [weak self] result, error in
-            guard let self, !self.hasWoken else { return }
-            if let result {
-                let spoken = self.normalize(result.bestTranscription.formattedString)
-                if self.phrases.contains(where: spoken.contains) {
-                    self.hasWoken = true
-                    self.emit([
-                        "type": "wake",
-                        "phrase": result.bestTranscription.formattedString,
-                    ])
-                    self.stop()
-                    self.openHostApp()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
-                        exit(0)
+            DispatchQueue.main.async {
+                guard
+                    let self,
+                    !self.hasWoken,
+                    generation == self.recognitionGeneration
+                else { return }
+                if let result {
+                    let spoken = self.normalize(result.bestTranscription.formattedString)
+                    if self.phrases.contains(where: spoken.contains) {
+                        self.hasWoken = true
+                        self.emit([
+                            "type": "wake",
+                            "phrase": result.bestTranscription.formattedString,
+                        ])
+                        self.stop()
+                        self.openHostApp()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+                            exit(0)
+                        }
+                        return
                     }
-                    return
+                    if result.isFinal {
+                        self.scheduleRecognitionRestart()
+                        return
+                    }
+                }
+                if error != nil {
+                    self.scheduleRecognitionRestart()
                 }
             }
-            if error != nil {
-                self.emit(["type": "error", "message": "speech recognition interrupted"])
-                self.stop()
-                exit(6)
-            }
         }
+        emit(["type": "ready"])
+        scheduleRecognitionHealthCheck(for: generation)
     }
 
-    private func stop() {
+    private func scheduleRecognitionHealthCheck(for generation: Int) {
+        healthCheckWorkItem?.cancel()
+        let healthCheck = DispatchWorkItem { [weak self] in
+            guard
+                let self,
+                !self.hasWoken,
+                generation == self.recognitionGeneration
+            else { return }
+            guard self.audioEngine.isRunning, let task = self.task else {
+                self.scheduleRecognitionRestart()
+                return
+            }
+            switch task.state {
+            case .starting, .running:
+                self.scheduleRecognitionHealthCheck(for: generation)
+            case .finishing, .canceling, .completed:
+                self.scheduleRecognitionRestart()
+            @unknown default:
+                self.scheduleRecognitionRestart()
+            }
+        }
+        healthCheckWorkItem = healthCheck
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + recognitionHealthCheckInterval,
+            execute: healthCheck
+        )
+    }
+
+    private func scheduleRecognitionRestart() {
+        guard !hasWoken, restartWorkItem == nil else { return }
+        emit(["type": "restarting"])
+        let restart = DispatchWorkItem { [weak self] in
+            guard let self, !self.hasWoken else { return }
+            self.restartWorkItem = nil
+            self.startRecognition()
+        }
+        restartWorkItem = restart
+        stopRecognitionSession()
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + recognitionRestartDelay,
+            execute: restart
+        )
+    }
+
+    private func stopRecognitionSession() {
+        recognitionGeneration += 1
+        healthCheckWorkItem?.cancel()
+        healthCheckWorkItem = nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
         task?.cancel()
+        request = nil
+        task = nil
+        audioEngine.reset()
+    }
+
+    private func stop() {
+        restartWorkItem?.cancel()
+        restartWorkItem = nil
+        stopRecognitionSession()
     }
 
     private func openHostApp() {

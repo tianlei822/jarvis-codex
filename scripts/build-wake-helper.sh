@@ -6,10 +6,12 @@ project_dir=${script_dir:h}
 helper_dir="$project_dir/src-tauri/wake-helper"
 app_dir="$helper_dir/JarvisWakeListener.app"
 binary_dir="$app_dir/Contents/MacOS"
+resource_dir="$app_dir/Contents/Resources"
 signing_identity=${APPLE_SIGNING_IDENTITY:--}
 
-mkdir -p "$binary_dir"
+mkdir -p "$binary_dir" "$resource_dir"
 cp "$helper_dir/Info.plist" "$app_dir/Contents/Info.plist"
+cp "$project_dir/src-tauri/icons/icon.icns" "$resource_dir/JarvisWakeListener.icns"
 /usr/bin/swiftc \
   -O \
   -framework AppKit \

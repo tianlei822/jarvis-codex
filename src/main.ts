@@ -52,7 +52,11 @@ const SUBTITLE_PALETTE_KEY = "jarvis.subtitlePalette";
 const VOICE_KEY = "jarvis.voice";
 const FALLBACK_VOICE = "cove";
 const SCENE_TRANSITION_MS = 420;
-const SCENE_RESIZE_FADE_FALLBACK_MS = 80;
+const SCENE_VIEWPORT_SETTLE_TIMEOUT_MS = 320;
+const SCENE_VIEWPORT_SIZE: Record<SceneMode, { width: number; height: number }> = {
+  full: { width: 1100, height: 760 },
+  compact: { width: 550, height: 380 },
+};
 let appLanguage = initialLanguage();
 const t = (key: TranslationKey, values?: Record<string, string | number>) =>
   translate(appLanguage, key, values);
@@ -88,6 +92,7 @@ let assistantTranscriptBuffer = "";
 let agentMessageBuffer = "";
 let finalizedAgentMessage = "";
 let voiceStartInFlight = false;
+let voiceRecoveryInFlight = false;
 let recoverableColdStartError = false;
 const voiceAudio = new Audio();
 voiceAudio.autoplay = true;
@@ -152,7 +157,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <div id="history-backdrop" class="history-backdrop" aria-hidden="true"></div>
   <aside id="history-hud" class="history-hud" role="dialog" aria-modal="true" aria-labelledby="history-title" aria-hidden="true" inert>
     <div class="history-hud-grid" aria-hidden="true"></div>
-    <header class="history-header">
+    <header class="history-header" data-window-drag-surface>
       <div><span data-i18n="historyKicker">${t("historyKicker")}</span><h2 id="history-title" data-i18n="historyTitle">${t("historyTitle")}</h2></div>
       <i><span></span><b data-i18n="historyLive">${t("historyLive")}</b></i>
       <button id="history-close" data-i18n-aria-label="historyClose" data-i18n-title="historyClose" aria-label="${t("historyClose")}" title="${t("historyClose")}">×</button>
@@ -172,7 +177,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <div id="degraded-banner" class="degraded-banner" hidden><b data-i18n="permissionBannerTitle">${t("permissionBannerTitle")}</b><span id="degraded-copy">${t("microphoneFirstUse")}</span></div>
   <dialog id="approval"><h2 data-i18n="approvalTitle">${t("approvalTitle")}</h2><p id="approval-copy">${t("approvalDescription")}</p><div><button id="deny" data-i18n="deny">${t("deny")}</button><button id="approve" data-i18n="allowOnce">${t("allowOnce")}</button></div></dialog>
   <dialog id="settings-dialog" class="settings-dialog" tabindex="-1">
-    <header class="settings-header">
+    <header class="settings-header" data-window-drag-surface>
       <div><span data-i18n="settingsKicker">${t("settingsKicker")}</span><h2 data-i18n="settingsTitle">${t("settingsTitle")}</h2></div>
       <small data-i18n="wakePhrase">${t("wakePhrase")}</small>
     </header>
@@ -715,52 +720,90 @@ async function settleSceneWindow() {
   }
 }
 
-function nextScenePaint() {
-  return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+async function prepareSceneWindowResize() {
+  if (!currentWindow) return state.sceneMode;
+  try {
+    return await invoke<SceneMode>("prepare_scene_window_resize");
+  } catch (error) {
+    setPlainText(response, String(error));
+    return null;
+  }
 }
 
-function waitForSceneResizeFade() {
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(fallbackTimer);
-      avatarWindow.removeEventListener("transitionend", finish);
-      resolve();
-    };
-    const fallbackTimer = window.setTimeout(finish, SCENE_RESIZE_FADE_FALLBACK_MS);
-    avatarWindow.addEventListener("transitionend", finish, { once: true });
-  });
+async function waitForSceneViewport(mode: SceneMode) {
+  const target = SCENE_VIEWPORT_SIZE[mode];
+  const viewportMatches = () =>
+    Math.abs(window.innerWidth - target.width) <= 1
+    && Math.abs(window.innerHeight - target.height) <= 1;
+
+  if (!viewportMatches()) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        window.removeEventListener("resize", inspectViewport);
+        resolve();
+      };
+      const inspectViewport = () => {
+        if (viewportMatches()) finish();
+      };
+      const fallbackTimer = window.setTimeout(finish, SCENE_VIEWPORT_SETTLE_TIMEOUT_MS);
+      window.addEventListener("resize", inspectViewport);
+      inspectViewport();
+    });
+  }
 }
 
-async function resizeSceneWindowWithContentHidden(nextMode: SceneMode) {
-  shell.setAttribute("data-scene-resize", nextMode);
-  await waitForSceneResizeFade();
-  const appliedMode = await settleSceneWindow();
-  if (appliedMode !== nextMode) {
-    try { await invoke("finish_scene_window_resize"); } catch { /* The native window was not concealed. */ }
-    shell.removeAttribute("data-scene-resize");
-    if (appliedMode) setSceneMode(appliedMode);
+function abortSceneResize() {
+  shell.removeAttribute("data-scene-transition");
+  sceneToggleButton.disabled = false;
+}
+
+async function resizeSceneWindow(nextMode: SceneMode, beforeReveal?: () => void) {
+  const preparedMode = await prepareSceneWindowResize();
+  if (preparedMode !== nextMode) {
+    if (preparedMode) {
+      try { await invoke("finish_scene_window_resize"); } catch { /* The original window is still visible. */ }
+      setSceneMode(preparedMode);
+    }
+    abortSceneResize();
     return false;
   }
-  await nextScenePaint();
-  await nextScenePaint();
-  await invoke("finish_scene_window_resize");
+  const appliedMode = await settleSceneWindow();
+  if (appliedMode !== nextMode) {
+    try { await invoke("finish_scene_window_resize"); } catch { /* Preserve the snapshot if restoration failed. */ }
+    if (appliedMode) setSceneMode(appliedMode);
+    abortSceneResize();
+    return false;
+  }
+  await waitForSceneViewport(nextMode);
+  beforeReveal?.();
+  // Resolve the target layout before asking the native side for a target-
+  // viewport snapshot. That explicit snapshot is the render barrier; an
+  // occluded WKWebView may suspend requestAnimationFrame indefinitely.
+  void characterRig.clientWidth;
+  try {
+    await invoke("finish_scene_window_resize");
+  } catch (error) {
+    setPlainText(response, String(error));
+    abortSceneResize();
+    return false;
+  }
   return true;
 }
 
 async function completeSceneTransition(nextMode: SceneMode) {
   if (nextMode === "compact") {
-    if (!await resizeSceneWindowWithContentHidden(nextMode)) return;
+    if (!await resizeSceneWindow(nextMode)) return;
     if (shell.getAttribute("data-scene-transition") !== nextMode) return;
     prepareVisualParticlesForCurrentScene();
-    await nextScenePaint();
-    shell.removeAttribute("data-scene-resize");
   }
   if (shell.getAttribute("data-scene-transition") !== nextMode) return;
   shell.removeAttribute("data-scene-transition");
   sceneToggleButton.disabled = false;
+  if (nextMode === "compact") scheduleControlsHide();
 }
 
 async function applyBackendSceneMode(nextMode: SceneMode) {
@@ -768,20 +811,15 @@ async function applyBackendSceneMode(nextMode: SceneMode) {
   if (state.sceneMode === "compact" && nextMode === "full") {
     shell.setAttribute("data-scene-transition", nextMode);
     sceneToggleButton.disabled = true;
-    if (!await resizeSceneWindowWithContentHidden(nextMode)) return;
-    setSceneMode(nextMode);
-    await nextScenePaint();
-    shell.removeAttribute("data-scene-resize");
+    if (!await resizeSceneWindow(nextMode, () => setSceneMode(nextMode))) return;
     return;
   }
   setSceneMode(nextMode);
   if (nextMode === "compact" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     shell.setAttribute("data-scene-transition", nextMode);
     sceneToggleButton.disabled = true;
-    if (await resizeSceneWindowWithContentHidden(nextMode)) {
+    if (await resizeSceneWindow(nextMode)) {
       prepareVisualParticlesForCurrentScene();
-      await nextScenePaint();
-      shell.removeAttribute("data-scene-resize");
     }
     shell.removeAttribute("data-scene-transition");
     sceneToggleButton.disabled = false;
@@ -1588,8 +1626,7 @@ async function startDirectVoice({ coldStart = false } = {}) {
     };
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === "failed") {
-        setMode("degraded");
-        setLocalizedText(response, "voiceWebrtcFailed");
+        void recoverFailedVoiceConnection(connection);
       }
     };
     const offer = await connection.createOffer();
@@ -1625,6 +1662,34 @@ async function stopDirectVoice() {
     updateVoiceInfo(info);
   } finally {
     cleanupPeer();
+  }
+}
+
+async function stopDirectVoiceAndRearm() {
+  try {
+    await stopDirectVoice();
+  } finally {
+    if (!state.manualStop) {
+      setMode("ready");
+      await armWakeListener();
+    }
+  }
+}
+
+async function recoverFailedVoiceConnection(connection: RTCPeerConnection) {
+  if (peer !== connection || voiceRecoveryInFlight) return;
+  voiceRecoveryInFlight = true;
+  setMode("degraded");
+  banner.hidden = false;
+  setLocalizedText($("#degraded-copy"), "voiceWebrtcFailed");
+  setLocalizedText(response, "voiceWebrtcFailed");
+  try {
+    await stopDirectVoice();
+  } catch {
+    cleanupPeer();
+  } finally {
+    if (!state.manualStop) await armWakeListener();
+    voiceRecoveryInFlight = false;
   }
 }
 
@@ -1710,7 +1775,7 @@ $("#command-form").addEventListener("submit", async (event) => {
   }
 });
 mic.addEventListener("click", () => {
-  if (state.directVoice?.voiceActive || peer) void stopDirectVoice();
+  if (state.directVoice?.voiceActive || peer) void stopDirectVoiceAndRearm();
   else void startDirectVoice();
 });
 async function stopAllActivity() {
@@ -1824,7 +1889,8 @@ quitButton.addEventListener("click", async () => {
 shell.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !currentWindow) return;
   const target = event.target as Element | null;
-  if (!target?.closest(".window-drag-handle, .character-rig")) return;
+  if (target?.closest("button, input, select, textarea, a, label")) return;
+  if (!target?.closest(".window-drag-handle, .character-rig, [data-window-drag-surface]")) return;
   event.preventDefault();
   void currentWindow.startDragging();
 });

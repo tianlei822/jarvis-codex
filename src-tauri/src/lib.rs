@@ -66,6 +66,11 @@ enum SceneMode {
     Compact,
 }
 
+fn should_raise_second_instance(arguments: &[String]) -> bool {
+    arguments.iter().any(|argument| argument == "--jarvis-wake")
+        || !arguments.iter().any(|argument| argument == "--background")
+}
+
 #[cfg(test)]
 mod scene_geometry_tests {
     use super::*;
@@ -78,6 +83,23 @@ mod scene_geometry_tests {
             tauri::PhysicalSize::new(550, 380),
         );
         assert_eq!(centered, tauri::PhysicalPosition::new(375, 390));
+    }
+
+    #[test]
+    fn interactive_second_launches_raise_the_existing_window() {
+        assert!(should_raise_second_instance(&["jarvis-codex".to_owned()]));
+        assert!(should_raise_second_instance(&[
+            "jarvis-codex".to_owned(),
+            "--jarvis-wake".to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn duplicate_background_launch_stays_hidden() {
+        assert!(!should_raise_second_instance(&[
+            "jarvis-codex".to_owned(),
+            "--background".to_owned(),
+        ]));
     }
 }
 
@@ -341,6 +363,27 @@ fn raise_jarvis_window(app: &AppHandle) {
     });
 }
 
+fn raise_jarvis_window_after_menu(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Status-menu tracking still owns focus while the callback runs.
+        // Wait for it to close before using the same activation path as ⌘J.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        raise_jarvis_window(&app);
+    });
+}
+
+fn raise_jarvis_window_after_wake(app: &AppHandle) {
+    raise_jarvis_window(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Cold startup and WebRTC microphone acquisition can briefly take
+        // activation back. Repeat the shortcut path after they have settled.
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        raise_jarvis_window(&app);
+    });
+}
+
 fn centered_scene_position(
     position: PhysicalPosition<i32>,
     current_size: PhysicalSize<u32>,
@@ -350,6 +393,12 @@ fn centered_scene_position(
         position.x + (current_size.width as i32 - target_size.width as i32) / 2,
         position.y + (current_size.height as i32 - target_size.height as i32) / 2,
     )
+}
+
+#[cfg(target_os = "macos")]
+std::thread_local! {
+    static SCENE_SNAPSHOT_OVERLAY: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "macos")]
@@ -372,12 +421,78 @@ fn set_scene_window_frame(
 }
 
 #[cfg(target_os = "macos")]
-fn set_scene_window_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<(), String> {
-    use objc2_app_kit::NSWindow;
+async fn set_scene_webview_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<(), String> {
+    use objc2_web_kit::WKWebView;
 
+    let (alpha_tx, alpha_rx) = oneshot::channel::<()>();
+    window
+        .with_webview(move |platform_webview| {
+            let webview: &WKWebView = unsafe { &*platform_webview.inner().cast() };
+            webview.setAlphaValue(alpha);
+            let _ = alpha_tx.send(());
+        })
+        .map_err(|error| error.to_string())?;
+    alpha_rx
+        .await
+        .map_err(|_| "The WebView alpha update was interrupted".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn scene_snapshot_overlay_visible() -> bool {
+    SCENE_SNAPSHOT_OVERLAY.with(|overlay| overlay.borrow().is_some())
+}
+
+#[cfg(target_os = "macos")]
+fn hide_scene_snapshot_overlay() {
+    SCENE_SNAPSHOT_OVERLAY.with(|overlay| {
+        if let Some(window) = overlay.borrow_mut().take() {
+            window.orderOut(None);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn show_scene_snapshot_overlay(
+    window: &tauri::WebviewWindow,
+    image: &objc2_app_kit::NSImage,
+) -> Result<(), String> {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSBackingStoreType, NSColor, NSImageView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
+    };
+
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| "The scene snapshot must be installed on the main thread".to_owned())?;
     let native_window = window.ns_window().map_err(|error| error.to_string())?;
     let native_window: &NSWindow = unsafe { &*native_window.cast() };
-    native_window.setAlphaValue(alpha);
+    let frame = native_window.frame();
+    let overlay = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    unsafe { overlay.setReleasedWhenClosed(false) };
+    overlay.setOpaque(false);
+    overlay.setBackgroundColor(Some(&NSColor::clearColor()));
+    overlay.setHasShadow(false);
+    overlay.setIgnoresMouseEvents(true);
+    overlay.setLevel(native_window.level());
+
+    let image_view = NSImageView::imageViewWithImage(image, mtm);
+    let mut image_frame = frame;
+    image_frame.origin.x = 0.0;
+    image_frame.origin.y = 0.0;
+    image_view.setFrame(image_frame);
+    overlay.setContentView(Some(&image_view));
+    overlay.display();
+
+    hide_scene_snapshot_overlay();
+    overlay.orderWindow_relativeTo(NSWindowOrderingMode::Above, native_window.windowNumber());
+    SCENE_SNAPSHOT_OVERLAY.with(|snapshot| *snapshot.borrow_mut() = Some(overlay));
     Ok(())
 }
 
@@ -407,12 +522,6 @@ fn resize_scene_window(app: &AppHandle, mode: SceneMode) {
     if compact {
         let _ = window.set_min_size(Some(LogicalSize::new(360.0, 240.0)));
     }
-
-    // WindowServer can retain the previous WebKit IOSurface for one frame
-    // while applying a smaller frame. Conceal the native surface for the
-    // whole swap; the renderer reveals it after the new viewport is painted.
-    #[cfg(target_os = "macos")]
-    let _ = set_scene_window_alpha(&window, 0.0);
 
     #[cfg(target_os = "macos")]
     let atomically_resized = set_scene_window_frame(&window, target_size).is_ok();
@@ -467,6 +576,68 @@ fn toggle_compact_scene(app: AppHandle) -> SceneMode {
 }
 
 #[tauri::command]
+async fn prepare_scene_window_resize(app: AppHandle) -> Result<SceneMode, String> {
+    let mode = if app.state::<AppState>().compact_scene.load(Ordering::SeqCst) {
+        SceneMode::Compact
+    } else {
+        SceneMode::Full
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        use block2::RcBlock;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSImage;
+        use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+        use std::sync::Mutex as StdMutex;
+
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| "The main scene window is unavailable".to_owned())?;
+        let snapshot_window = window.clone();
+        let (prepared_tx, prepared_rx) = oneshot::channel::<Result<(), String>>();
+        window
+            .with_webview(move |platform_webview| {
+                let mtm = MainThreadMarker::new()
+                    .expect("with_webview must run on the macOS main thread");
+                let webview: &WKWebView = unsafe { &*platform_webview.inner().cast() };
+                // SAFETY: WKSnapshotConfiguration has no additional init preconditions.
+                let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+                let prepared_tx = StdMutex::new(Some(prepared_tx));
+                let completion = RcBlock::new(move |image: *mut NSImage, _error| {
+                    let result = unsafe { image.as_ref() }
+                        .ok_or_else(|| "WebKit did not return a scene snapshot".to_owned())
+                        .and_then(|image| show_scene_snapshot_overlay(&snapshot_window, image));
+                    if let Ok(mut sender) = prepared_tx.lock() {
+                        if let Some(sender) = sender.take() {
+                            let _ = sender.send(result);
+                        }
+                    }
+                });
+                unsafe {
+                    webview.takeSnapshotWithConfiguration_completionHandler(
+                        Some(&configuration),
+                        &completion,
+                    );
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        prepared_rx
+            .await
+            .map_err(|_| "The scene snapshot callback was interrupted".to_owned())??;
+        // Conceal only the composited WebView. Keeping its NSWindow visible
+        // allows requestAnimationFrame and the target layout to keep advancing
+        // behind the independent snapshot overlay.
+        if let Err(error) = set_scene_webview_alpha(&window, 0.0).await {
+            let _ = app.run_on_main_thread(hide_scene_snapshot_overlay);
+            return Err(error);
+        }
+    }
+
+    Ok(mode)
+}
+
+#[tauri::command]
 async fn settle_scene_window(app: AppHandle) -> Result<SceneMode, String> {
     let state = app.state::<AppState>();
     let mode = if state.compact_scene.load(Ordering::SeqCst) {
@@ -476,13 +647,20 @@ async fn settle_scene_window(app: AppHandle) -> Result<SceneMode, String> {
     };
 
     let app_handle = app.clone();
-    let (settled_tx, settled_rx) = oneshot::channel::<()>();
+    let (settled_tx, settled_rx) = oneshot::channel::<Result<(), String>>();
     app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        if !scene_snapshot_overlay_visible() {
+            let _ = settled_tx.send(Err(
+                "Scene resize was cancelled because its snapshot overlay is unavailable".to_owned(),
+            ));
+            return;
+        }
         resize_scene_window(&app_handle, mode);
-        let _ = settled_tx.send(());
+        let _ = settled_tx.send(Ok(()));
     })
     .map_err(|error| error.to_string())?;
-    settled_rx.await.map_err(|error| error.to_string())?;
+    settled_rx.await.map_err(|error| error.to_string())??;
     Ok(mode)
 }
 
@@ -490,22 +668,79 @@ async fn settle_scene_window(app: AppHandle) -> Result<SceneMode, String> {
 async fn finish_scene_window_resize(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        use block2::RcBlock;
+        use objc2::{rc::Retained, MainThreadMarker};
+        use objc2_app_kit::NSImage;
+        use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+        use std::sync::Mutex as StdMutex;
+
         let Some(window) = app.get_webview_window("main") else {
             return Ok(());
         };
         let (finished_tx, finished_rx) = oneshot::channel::<Result<(), String>>();
-        app.run_on_main_thread(move || {
-            let _ = finished_tx.send(set_scene_window_alpha(&window, 1.0));
-        })
-        .map_err(|error| error.to_string())?;
-        finished_rx.await.map_err(|error| error.to_string())?
+        if let Err(error) = window.with_webview(move |platform_webview| {
+            let mtm =
+                MainThreadMarker::new().expect("with_webview must run on the macOS main thread");
+            let webview: &WKWebView = unsafe { &*platform_webview.inner().cast() };
+            let finished_tx = StdMutex::new(Some(finished_tx));
+            let Some(finished_webview) =
+                (unsafe { Retained::retain(webview as *const WKWebView as *mut WKWebView) })
+            else {
+                if let Ok(mut sender) = finished_tx.lock() {
+                    if let Some(sender) = sender.take() {
+                        let _ = sender.send(Err("The target WebView is unavailable".to_owned()));
+                    }
+                }
+                return;
+            };
+            // An explicit target-viewport snapshot is a reliable WebKit render
+            // barrier even when the independent source snapshot fully occludes
+            // the resized WebView and requestAnimationFrame has been suspended.
+            let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+            let revealed_webview = finished_webview.clone();
+            let completion = RcBlock::new(move |image: *mut NSImage, _error| {
+                let result = if image.is_null() {
+                    Err("WebKit did not render the target scene snapshot".to_owned())
+                } else {
+                    Ok(())
+                };
+                revealed_webview.setAlphaValue(1.0);
+                hide_scene_snapshot_overlay();
+                if let Ok(mut sender) = finished_tx.lock() {
+                    if let Some(sender) = sender.take() {
+                        let _ = sender.send(result);
+                    }
+                }
+            });
+            unsafe {
+                finished_webview.takeSnapshotWithConfiguration_completionHandler(
+                    Some(&configuration),
+                    &completion,
+                );
+            }
+        }) {
+            let _ = set_scene_webview_alpha(&window, 1.0).await;
+            let _ = app.run_on_main_thread(hide_scene_snapshot_overlay);
+            return Err(error.to_string());
+        }
+
+        match timeout(Duration::from_millis(1_200), finished_rx).await {
+            Ok(Ok(result)) => result?,
+            Ok(Err(_)) => {
+                return Err("The target scene snapshot callback was interrupted".to_owned())
+            }
+            Err(_) => {
+                let _ = set_scene_webview_alpha(&window, 1.0).await;
+                let _ = app.run_on_main_thread(hide_scene_snapshot_overlay);
+                return Err("The target scene snapshot timed out".to_owned());
+            }
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        Ok(())
-    }
+    let _ = app;
+
+    Ok(())
 }
 
 impl CodexRuntime {
@@ -924,11 +1159,14 @@ fn start_wake_supervisor(app: AppHandle) {
                             Some("ready") => {
                                 state.wake_ready.store(true, Ordering::SeqCst);
                             }
+                            Some("restarting") => {
+                                state.wake_ready.store(false, Ordering::SeqCst);
+                            }
                             Some("wake") => {
                                 woke = true;
                                 state.wake_enabled.store(false, Ordering::SeqCst);
                                 state.wake_ready.store(false, Ordering::SeqCst);
-                                raise_jarvis_window(&app);
+                                raise_jarvis_window_after_wake(&app);
                             }
                             Some("error") => {
                                 *state.wake_authorization.write().await = message
@@ -1037,7 +1275,7 @@ async fn consume_cold_wake(app: AppHandle, state: State<'_, AppState>) -> Result
     // warm wake, but only after the newly spawned listener fully releases mic.
     kill_wake_listener(&state).await;
     tokio::time::sleep(Duration::from_millis(350)).await;
-    raise_jarvis_window(&app);
+    raise_jarvis_window_after_wake(&app);
     let _ = app.emit("jarvis-wake", json!({"ok": true, "cold": true}));
     Ok(true)
 }
@@ -1482,7 +1720,20 @@ pub fn run() {
     let arguments: Vec<String> = std::env::args().collect();
     let cold_wake_pending = arguments.iter().any(|argument| argument == "--jarvis-wake");
     let background_start = arguments.iter().any(|argument| argument == "--background");
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        // This must be the first plugin so a duplicate exits before it can
+        // register another tray, hotkey, wake listener, or Codex runtime.
+        builder = builder.plugin(tauri_plugin_single_instance::init(
+            |app, arguments, _cwd| {
+                if should_raise_second_instance(&arguments) {
+                    raise_jarvis_window(app);
+                }
+            },
+        ));
+    }
+    let app = builder
         .manage(AppState {
             runtime: Mutex::new(None),
             cold_wake_pending: AtomicBool::new(cold_wake_pending),
@@ -1505,6 +1756,7 @@ pub fn run() {
             startup_is_background,
             current_scene_mode,
             toggle_compact_scene,
+            prepare_scene_window_resize,
             settle_scene_window,
             finish_scene_window_resize,
             request_microphone_permission,
@@ -1602,7 +1854,7 @@ pub fn run() {
                 .tooltip("Jarvis Codex")
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "tray-show" => raise_jarvis_window(app),
+                    "tray-show" => raise_jarvis_window_after_menu(app),
                     "tray-compact" => {
                         toggle_scene_mode(app);
                         raise_jarvis_window(app);
