@@ -10,6 +10,17 @@ test("the same assistant text is accepted once across agent and realtime streams
   assert.equal(deduper.accept("jarvis", "  Finished   the task.  ", "realtime", 2_000), false);
 });
 
+test("retransmissions stay suppressed after a cross-stream echo", () => {
+  const deduper = new TranscriptDeduper();
+
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "agent", 1_000), true);
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "realtime", 2_000), false);
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "realtime", 2_500), false);
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "agent", 3_000), true);
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "realtime", 3_500), false);
+  assert.equal(deduper.accept("jarvis", "Finished the task.", "realtime", 8_000), true);
+});
+
 test("realtime input echoes do not duplicate a typed command", () => {
   const deduper = new TranscriptDeduper();
 
