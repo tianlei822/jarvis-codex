@@ -1,6 +1,12 @@
 export type TranscriptRole = "user" | "jarvis" | "system";
 export type TranscriptSource = "input" | "agent" | "realtime" | "system";
 
+export type TranscriptEntry = {
+  role: TranscriptRole;
+  text: string;
+  source: TranscriptSource;
+};
+
 type AcceptedTranscript = {
   role: TranscriptRole;
   text: string;
@@ -19,6 +25,32 @@ const REALTIME_RETRANSMIT_WINDOW_MS = 4_000;
 
 function normalizedTranscript(text: string) {
   return text.normalize("NFKC").trim().replace(/\s+/gu, " ");
+}
+
+export function shouldMirrorTranscriptToHistory(
+  source: TranscriptSource,
+  agentHistoryUsesRealtime: boolean,
+) {
+  return source !== "agent" || !agentHistoryUsesRealtime;
+}
+
+export function findTranscriptEntryToDiscard(
+  entries: readonly TranscriptEntry[],
+  role: TranscriptRole,
+  text: string,
+  source: TranscriptSource,
+) {
+  const normalized = normalizedTranscript(text);
+  let matchingEntries = 0;
+  let duplicateIndex = -1;
+
+  for (const [index, entry] of entries.entries()) {
+    if (entry.role !== role || normalizedTranscript(entry.text) !== normalized) continue;
+    matchingEntries += 1;
+    if (entry.source === source) duplicateIndex = index;
+  }
+
+  return matchingEntries > 1 ? duplicateIndex : -1;
 }
 
 export class TranscriptDeduper {
