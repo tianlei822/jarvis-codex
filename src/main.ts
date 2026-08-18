@@ -3,7 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initialLanguage, LANGUAGE_KEY, translate, type AppLanguage, type TranslationKey } from "./i18n";
 import { CLOSED_JAW_POSE, advanceJawPose, targetJawPose, type JawPose, type SpeechFrame } from "./jaw-sync";
-import { TranscriptDeduper, type TranscriptSource } from "./transcript-deduper";
+import {
+  TranscriptDeduper,
+  findTranscriptEntryToDiscard,
+  shouldMirrorTranscriptToHistory,
+  type TranscriptSource,
+} from "./transcript-deduper";
 import "./style.css";
 
 type Mode = "booting" | "ready" | "voice-starting" | "listening" | "working" | "speaking" | "degraded" | "stopped";
@@ -370,6 +375,7 @@ const HISTORY_MAX_ENTRIES = 160;
 const transcriptDeduper = new TranscriptDeduper();
 let liveLyric: HTMLElement | null = null;
 let liveHistoryEntry: HTMLElement | null = null;
+let agentHistoryUsesRealtime = false;
 let historyPinnedToBottom = true;
 let unseenHistoryEntries = 0;
 let finalizedLyricByRole: Partial<Record<LyricRole, string>> = {};
@@ -380,6 +386,10 @@ const historyRoleLabelKeys: Record<LyricRole, TranslationKey> = {
   jarvis: "roleJarvis",
   system: "roleSystem",
 };
+
+function mirrorAgentTranscriptToHistory() {
+  return shouldMirrorTranscriptToHistory("agent", agentHistoryUsesRealtime);
+}
 
 function historyIsOpen() {
   return shell.classList.contains("history-open");
@@ -488,6 +498,7 @@ function finalizeLiveHistory(role: LyricRole, text: string) {
 function clearConversationHistory() {
   liveLyric = null;
   liveHistoryEntry = null;
+  agentHistoryUsesRealtime = false;
   historyPinnedToBottom = true;
   unseenHistoryEntries = 0;
   finalizedLyricByRole = {};
@@ -570,7 +581,12 @@ function pushLyric(role: LyricRole, text: string, live = false, source: Transcri
   appendHistoryEntry(role, trimmed, live, source);
 }
 
-function updateLiveLyric(role: LyricRole, text: string, source: TranscriptSource) {
+function updateLiveLyric(
+  role: LyricRole,
+  text: string,
+  source: TranscriptSource,
+  mirrorHistory = true,
+) {
   const trimmed = text.trim();
   if (!trimmed) return;
   delete finalizedLyricByRole[role];
@@ -582,31 +598,58 @@ function updateLiveLyric(role: LyricRole, text: string, source: TranscriptSource
     liveLyric = line;
   }
   syncLyricAges();
-  updateLiveHistory(role, trimmed, source);
+  if (mirrorHistory) updateLiveHistory(role, trimmed, source);
 }
 
-function discardDuplicateLiveTranscript(role: LyricRole) {
+function discardDuplicateLiveLyric(role: LyricRole) {
   if (liveLyric?.dataset.role === role) {
     liveLyric.remove();
     liveLyric = null;
   }
-  if (liveHistoryEntry?.dataset.role === role) {
-    if (liveHistoryEntry.dataset.unseen === "true" && unseenHistoryEntries > 0) {
+  syncLyricAges();
+}
+
+function discardDuplicateLiveTranscript(role: LyricRole, text: string, source: TranscriptSource) {
+  discardDuplicateLiveLyric(role);
+
+  const historyEntries = Array.from(
+    historyList.querySelectorAll<HTMLElement>(".history-entry"),
+  );
+  const duplicateHistoryIndex = findTranscriptEntryToDiscard(
+    historyEntries.map((entry) => ({
+      role: entry.dataset.role as LyricRole,
+      text: entry === liveHistoryEntry && entry.dataset.role === role
+        ? text
+        : entry.querySelector("p")?.textContent ?? "",
+      source: entry.dataset.source as TranscriptSource,
+    })),
+    role,
+    text,
+    source,
+  );
+  const duplicateHistoryEntry = historyEntries[duplicateHistoryIndex];
+  if (duplicateHistoryEntry) {
+    if (duplicateHistoryEntry.dataset.unseen === "true" && unseenHistoryEntries > 0) {
       unseenHistoryEntries -= 1;
       updateHistoryIndicators();
     }
-    liveHistoryEntry.remove();
-    liveHistoryEntry = null;
+    duplicateHistoryEntry.remove();
+    if (liveHistoryEntry === duplicateHistoryEntry) liveHistoryEntry = null;
   }
   historyEmpty.hidden = historyList.childElementCount > 0;
-  syncLyricAges();
   scrollToHistoryEnd();
 }
 
-function finalizeLiveLyric(role: LyricRole, text: string, source: TranscriptSource) {
+function finalizeLiveLyric(
+  role: LyricRole,
+  text: string,
+  source: TranscriptSource,
+  mirrorHistory = true,
+) {
   const trimmed = text.trim();
   if (trimmed && !transcriptDeduper.accept(role, trimmed, source)) {
-    discardDuplicateLiveTranscript(role);
+    if (mirrorHistory) discardDuplicateLiveTranscript(role, trimmed, source);
+    else discardDuplicateLiveLyric(role);
     return;
   }
   if (liveLyric?.dataset.role === role) {
@@ -618,7 +661,7 @@ function finalizeLiveLyric(role: LyricRole, text: string, source: TranscriptSour
   }
   if (trimmed) finalizedLyricByRole[role] = trimmed;
   syncLyricAges();
-  finalizeLiveHistory(role, trimmed);
+  if (mirrorHistory) finalizeLiveHistory(role, trimmed);
 }
 
 function dropLiveCaret() {
@@ -630,7 +673,7 @@ function finalizeAgentLyric(text: string) {
   const trimmed = text.trim();
   if (!trimmed || trimmed === finalizedAgentMessage) return;
   finalizedAgentMessage = trimmed;
-  finalizeLiveLyric("jarvis", trimmed, "agent");
+  finalizeLiveLyric("jarvis", trimmed, "agent", mirrorAgentTranscriptToHistory());
 }
 
 historyTrigger.addEventListener("click", () => setHistoryOpen(true));
@@ -1483,13 +1526,21 @@ async function handle(message: Message) {
     if (state.manualStop) return;
     agentMessageBuffer = "";
     finalizedAgentMessage = "";
+    agentHistoryUsesRealtime = state.directVoice?.voiceActive === true;
     state.agentWorking = true;
     setMode("working");
   } else if (method === "item/agentMessage/delta") {
     const delta = typeof params?.delta === "string" ? params.delta : "";
     agentMessageBuffer += delta;
     if (agentMessageBuffer) setPlainText(response, agentMessageBuffer);
-    if (agentMessageBuffer) updateLiveLyric("jarvis", agentMessageBuffer, "agent");
+    if (agentMessageBuffer) {
+      updateLiveLyric(
+        "jarvis",
+        agentMessageBuffer,
+        "agent",
+        mirrorAgentTranscriptToHistory(),
+      );
+    }
   } else if (method === "turn/completed") {
     if (params?.turn?.status === "failed") {
       failAgentTurn(params.turn.error?.message ?? t("codexTaskFailed"));
