@@ -103,6 +103,70 @@ mod scene_geometry_tests {
     }
 }
 
+#[cfg(test)]
+mod server_request_tests {
+    use super::*;
+
+    #[test]
+    fn approvals_use_each_method_reply_shape() {
+        let none = Value::Null;
+        assert_eq!(
+            server_request_response("item/commandExecution/requestApproval", &none, true),
+            Some(json!({"decision": "accept"}))
+        );
+        assert_eq!(
+            server_request_response("execCommandApproval", &none, false),
+            Some(json!({"decision": "denied"}))
+        );
+        let permissions = json!({"permissions": {"network": {"enabled": true}}});
+        assert_eq!(
+            server_request_response("item/permissions/requestApproval", &permissions, true),
+            Some(json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"}))
+        );
+        assert_eq!(
+            server_request_response("item/permissions/requestApproval", &permissions, false),
+            Some(json!({"permissions": {}}))
+        );
+    }
+
+    #[test]
+    fn computer_use_elicitations_accept_with_form_content() {
+        let form = json!({
+            "mode": "form",
+            "message": "Allow Codex to use Music?",
+            "requestedSchema": {"type": "object", "properties": {
+                "allow": {"type": "boolean"},
+                "scope": {"type": "string", "default": "session"},
+                "note": {"type": "string"}
+            }}
+        });
+        assert_eq!(
+            server_request_response("mcpServer/elicitation/request", &form, true),
+            Some(json!({"action": "accept", "content": {"allow": true, "scope": "session"}}))
+        );
+        assert_eq!(
+            server_request_response("mcpServer/elicitation/request", &form, false),
+            Some(json!({"action": "decline"}))
+        );
+        let url = json!({"mode": "url", "url": "https://example.com", "elicitationId": "e", "message": "m"});
+        assert_eq!(
+            server_request_response("mcpServer/elicitation/request", &url, true),
+            Some(json!({"action": "accept"}))
+        );
+    }
+
+    #[test]
+    fn non_approval_requests_are_not_presented() {
+        for method in [
+            "item/tool/requestUserInput",
+            "item/tool/call",
+            "attestation/generate",
+        ] {
+            assert_eq!(server_request_response(method, &Value::Null, true), None);
+        }
+    }
+}
+
 struct TrayMenuCopy {
     show: &'static str,
     wake: &'static str,
@@ -253,7 +317,9 @@ struct CodexRuntime {
     writer: Mutex<ChildStdin>,
     child: Mutex<Child>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
-    server_requests: Mutex<HashSet<String>>,
+    /// Pending server-initiated requests keyed by RPC id, holding the method
+    /// and params needed to build the protocol-specific reply.
+    server_requests: Mutex<HashMap<String, (String, Value)>>,
     next_id: AtomicU64,
     thread_id: RwLock<Option<String>>,
     active_turn: RwLock<Option<String>>,
@@ -804,7 +870,7 @@ impl CodexRuntime {
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             pending: Mutex::new(HashMap::new()),
-            server_requests: Mutex::new(HashSet::new()),
+            server_requests: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             thread_id: RwLock::new(None),
             active_turn: RwLock::new(None),
@@ -853,10 +919,34 @@ impl CodexRuntime {
                 }
                 // A message carrying both `id` and `method` is a server-initiated
                 // request. Register its id so the WebView can only resolve
-                // requests that actually arrived from Codex.
+                // requests that actually arrived from Codex. Requests Jarvis
+                // cannot present as a yes/no approval are rejected immediately
+                // so the turn continues instead of waiting on a dialog.
                 if let Some(id) = message.get("id") {
+                    let method = message
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let params = message.get("params").cloned().unwrap_or(Value::Null);
                     if let Some(runtime) = weak.upgrade() {
-                        runtime.server_requests.lock().await.insert(rpc_id_key(id));
+                        if server_request_response(&method, &params, false).is_none() {
+                            let _ = runtime
+                                .write(&json!({
+                                    "id": id,
+                                    "error": {
+                                        "code": -32601,
+                                        "message": format!("Jarvis cannot answer {method}")
+                                    }
+                                }))
+                                .await;
+                            continue;
+                        }
+                        runtime
+                            .server_requests
+                            .lock()
+                            .await
+                            .insert(rpc_id_key(id), (method, params));
                     }
                 }
                 if let Some(runtime) = weak.upgrade() {
@@ -1411,7 +1501,7 @@ async fn ensure_runtime(
         "approvalPolicy": profile.approval_policy,
         "sandbox": profile.sandbox,
         "baseInstructions": format!(
-            "You are Codex speaking through the local Jarvis interface. Keep voice replies concise and natural, execute real tasks with Codex tools when asked, report progress while work continues, and accept spoken corrections in the same thread. {}",
+            "You are Codex speaking through the local Jarvis interface. Keep voice replies concise and natural, execute real tasks with Codex tools when asked, report progress while work continues, and accept spoken corrections in the same thread. When a task needs a Mac app or website that has no CLI, API, or connector, use Computer Use (cua_repl) to operate it; before sending messages, purchasing, deleting data, or other irreversible actions, state what you will do and wait for the user's spoken confirmation. Delegate long or parallel work to sub-agents when that finishes the task faster. {}",
             profile.instructions
         )
     });
@@ -1690,19 +1780,68 @@ async fn resolve_server_request(
     let runtime = runtime(&state).await?;
     // Only server-initiated requests observed on the Codex stream may be
     // resolved; this removes arbitrary or replayed approval ids.
-    if !runtime
+    let unknown = || {
+        localized_text(
+            "未知或已处理的审批请求",
+            "Unknown or already resolved approval request",
+        )
+        .to_owned()
+    };
+    let (method, params) = runtime
         .server_requests
         .lock()
         .await
         .remove(&rpc_id_key(&request_id))
-    {
-        return Err(localized_text(
-            "未知或已处理的审批请求",
-            "Unknown or already resolved approval request",
-        )
-        .to_owned());
+        .ok_or_else(unknown)?;
+    let result = server_request_response(&method, &params, approved).ok_or_else(unknown)?;
+    runtime
+        .write(&json!({"id": request_id, "result": result}))
+        .await
+}
+
+/// Builds the app-server reply for an approval-style server request, or
+/// `None` when the method cannot be answered with a yes/no decision.
+fn server_request_response(method: &str, params: &Value, approved: bool) -> Option<Value> {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            Some(json!({"decision": if approved {"accept"} else {"decline"}}))
+        }
+        "execCommandApproval" | "applyPatchApproval" => {
+            Some(json!({"decision": if approved {"approved"} else {"denied"}}))
+        }
+        "item/permissions/requestApproval" => Some(if approved {
+            json!({"permissions": params.get("permissions").cloned().unwrap_or_else(|| json!({})), "scope": "turn"})
+        } else {
+            json!({"permissions": {}})
+        }),
+        "mcpServer/elicitation/request" => Some(if !approved {
+            json!({"action": "decline"})
+        } else if params.get("mode").and_then(Value::as_str) == Some("url") {
+            json!({"action": "accept"})
+        } else {
+            json!({"action": "accept", "content": elicitation_accept_content(params)})
+        }),
+        _ => None,
     }
-    runtime.write(&json!({"id": request_id, "result": {"decision": if approved {"accept"} else {"decline"}}})).await
+}
+
+/// Fills an accepted MCP form with its declared defaults; boolean fields
+/// without a default are confirmations, so accepting sets them to true.
+fn elicitation_accept_content(params: &Value) -> Value {
+    let mut content = serde_json::Map::new();
+    if let Some(properties) = params
+        .pointer("/requestedSchema/properties")
+        .and_then(Value::as_object)
+    {
+        for (name, schema) in properties {
+            if let Some(default) = schema.get("default").filter(|value| !value.is_null()) {
+                content.insert(name.clone(), default.clone());
+            } else if schema.get("type").and_then(Value::as_str) == Some("boolean") {
+                content.insert(name.clone(), Value::Bool(true));
+            }
+        }
+    }
+    Value::Object(content)
 }
 
 #[tauri::command]

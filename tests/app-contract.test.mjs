@@ -116,6 +116,28 @@ test("threads, workspaces, and permission profiles remain resumable", () => {
   ]);
 });
 
+test("computer use and sub-agent work is approved and visible in Jarvis", () => {
+  assertMatches(backend, [
+    /fn server_request_response\(method: &str, params: &Value, approved: bool\)/,
+    /"mcpServer\/elicitation\/request" =>/,
+    /json!\(\{"action": "decline"\}\)/,
+    /"execCommandApproval" \| "applyPatchApproval"/,
+    /"item\/permissions\/requestApproval" =>/,
+    /Jarvis cannot answer \{method\}/,
+    /use Computer Use \(cua_repl\)/,
+    /wait for the user's spoken confirmation/,
+    /Delegate long or parallel work to sub-agents/,
+  ]);
+  assertMatches(frontend, [
+    /function describeApproval\(/,
+    /\$\("#approval-copy"\)\.textContent = describeApproval\(approvalQueue\[0\]\)/,
+    /method === "item\/started"/,
+    /item\.server === "cua_repl"/,
+    /case "collabAgentToolCall":/,
+  ]);
+  assertMatches(localization, [/activityComputerUse: "操作电脑/, /activityComputerUse: "Using computer/]);
+});
+
 test("the glanceable transcript identifies speakers without truncating history", () => {
   assertMatches(frontend, [
     /id="history-trigger"[^>]*aria-controls="history-hud"[^>]*aria-expanded="false"/,
