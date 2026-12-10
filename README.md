@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Big-Guan/jarvis-codex/releases/latest">下载最新版 DMG</a>
+  原始项目：<a href="https://github.com/Big-Guan/jarvis-codex">Big-Guan/jarvis-codex</a>，本仓库在其基础上独立维护。
 </p>
 
 <p align="center">
