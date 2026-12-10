@@ -128,6 +128,8 @@ test("the glanceable transcript identifies speakers without truncating history",
     /className = "lyric-copy"/,
     /const transcriptDeduper = new TranscriptDeduper\(\)/,
     /let agentHistoryUsesRealtime = false/,
+    /let liveLyrics: Partial<Record<LyricRole, HTMLElement>> = \{\}/,
+    /let liveHistoryEntries: Partial<Record<LyricRole, HTMLElement>> = \{\}/,
     /function discardDuplicateLiveTranscript/,
     /findTranscriptEntryToDiscard/,
     /function mirrorAgentTranscriptToHistory/,
@@ -143,7 +145,9 @@ test("the glanceable transcript identifies speakers without truncating history",
     /\.lyric-line\{[^}]*white-space:pre-wrap/,
     /\.lyric-role\{/,
     /\.history-hud\{[^}]*backdrop-filter:blur/,
+    /\.history-backdrop\{[^}]*radial-gradient\([^;]*,transparent\)/,
   ]);
+  assert.doesNotMatch(frontend, /let liveLyric: HTMLElement|let liveHistoryEntry: HTMLElement/);
   assert.doesNotMatch(styles, /-webkit-line-clamp|text-overflow:ellipsis[^}]*\.lyric|\.history-trigger\{bottom:118px/);
 });
 

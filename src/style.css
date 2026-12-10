@@ -137,7 +137,7 @@ html.visual-preview.transparency-grid,html.visual-preview.transparency-grid body
 
 .history-backdrop{
   position:absolute;inset:0;z-index:34;margin:0;padding:0;border:0;cursor:default;
-  background:radial-gradient(ellipse at 50% 46%,rgba(12,54,67,.02),rgba(0,6,10,.12) 78%);
+  background:radial-gradient(ellipse min(44vw,540px) min(46vh,460px) at 50% 50%,rgba(0,6,10,.1) 72%,transparent);
   backdrop-filter:blur(.6px) saturate(.92);-webkit-backdrop-filter:blur(.6px) saturate(.92);
   opacity:0;visibility:hidden;pointer-events:none;transition:opacity .3s ease,visibility 0s linear .4s;
 }
