@@ -749,12 +749,60 @@ shell.addEventListener("focusin", (event) => {
 });
 shell.addEventListener("focusout", scheduleControlsHide);
 
-type ApprovalRequest = { id: number | string; method: string };
+type ApprovalRequest = { id: number | string; method: string; params?: any };
 const approvalQueue: ApprovalRequest[] = [];
+function clipDetail(value: unknown, limit = 240) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+function describeApproval({ method, params = {} }: ApprovalRequest) {
+  if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") {
+    const command = Array.isArray(params.command) ? params.command.join(" ") : params.command;
+    return t("approvalCommand", { detail: clipDetail(command || params.reason || method) });
+  }
+  if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") {
+    const files = Object.keys(params.fileChanges ?? {}).join(", ");
+    return t("approvalFileChange", { detail: clipDetail(params.reason || files || params.grantRoot || method) });
+  }
+  if (method === "item/permissions/requestApproval") {
+    return t("approvalPermissions", { detail: clipDetail(params.reason || JSON.stringify(params.permissions ?? {})) });
+  }
+  if (method === "mcpServer/elicitation/request") {
+    return t("approvalMcp", { server: params.serverName || "MCP", detail: clipDetail(params.message || params.url) });
+  }
+  return t("approvalRequest", { method });
+}
 function presentNextApproval() {
   if (approval.open || approvalQueue.length === 0) return;
-  $("#approval-copy").textContent = t("approvalRequest", { method: approvalQueue[0].method });
+  $("#approval-copy").textContent = describeApproval(approvalQueue[0]);
   approval.showModal();
+}
+// One glanceable line per tool step so the user can see what Codex is doing.
+function describeToolActivity(item: any) {
+  switch (item?.type) {
+    case "commandExecution":
+      return t("activityCommand", { detail: clipDetail(item.command, 80) });
+    case "mcpToolCall": {
+      if (item.server === "cua_repl") {
+        const code = typeof item.arguments?.code === "string" ? item.arguments.code : "";
+        const app = /getApp\(\s*["'`]([^"'`]+)/.exec(code)?.[1];
+        return t("activityComputerUse", { detail: app ?? `${item.server}.${item.tool}` });
+      }
+      return t("activityTool", { detail: `${item.server}.${item.tool}` });
+    }
+    case "dynamicToolCall":
+      return t("activityTool", { detail: [item.namespace, item.tool].filter(Boolean).join(".") });
+    case "fileChange":
+      return t("activityFileChange", {
+        detail: clipDetail((item.changes ?? []).map((change: any) => change?.path).filter(Boolean).join(", "), 80),
+      });
+    case "webSearch":
+      return item.query ? t("activityWebSearch", { detail: clipDetail(item.query, 80) }) : "";
+    case "collabAgentToolCall":
+      return t("activityAgent", { detail: clipDetail(item.prompt || item.tool, 80) });
+    default:
+      return "";
+  }
 }
 function setMode(mode: Mode) {
   state.mode = mode; shell.setAttribute("data-mode", mode);
@@ -1449,7 +1497,7 @@ function failAgentTurn(detail: string) {
 async function handle(message: Message) {
   if (message.id !== undefined && message.method) {
     triggerCharacterAction("approval", 1800);
-    approvalQueue.push({ id: message.id, method: String(message.method) });
+    approvalQueue.push({ id: message.id, method: String(message.method), params: message.params });
     presentNextApproval();
     return;
   }
@@ -1565,6 +1613,9 @@ async function handle(message: Message) {
     dropLiveCaret();
     if (!state.manualStop) triggerCharacterAction("complete", 1400);
     setMode(state.manualStop ? "stopped" : state.directVoice?.voiceActive ? "listening" : "ready");
+  } else if (method === "item/started") {
+    const activity = describeToolActivity(params?.item);
+    if (activity && !state.manualStop) pushLyric("system", activity);
   } else if (method === "item/completed") {
     if (params?.item?.type === "agentMessage") {
       const text = typeof params.item.text === "string" ? params.item.text : agentMessageBuffer;

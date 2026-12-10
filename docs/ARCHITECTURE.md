@@ -57,6 +57,13 @@ input share this runtime.
   - Safe: `workspace-write` + `on-request`
   - Auto: `workspace-write` + `never`
   - Full: `danger-full-access` + `never`
+- Codex server requests are answered in their own protocol shape (`decision`,
+  legacy `approved`/`denied`, granted `permissions`, or MCP elicitation
+  `action`). Requests that cannot be a yes/no approval are rejected with a
+  JSON-RPC error instead of opening a dialog that would stall the turn.
+- Computer Use comes from the user's Codex `unified-computer-use` plugin
+  (`cua_repl` MCP server); Jarvis does not drive the UI itself. Its per-app
+  access prompts arrive as MCP elicitations and appear in the approval dialog.
 - Changing permission mode rebuilds the Codex runtime while resuming the saved
   workspace thread.
 - “New thread” stops the active Voice/turn, shuts down the old runtime, and
