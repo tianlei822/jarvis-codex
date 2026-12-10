@@ -373,8 +373,10 @@ type LyricRole = "user" | "jarvis" | "system";
 const LYRIC_MAX_LINES = 3;
 const HISTORY_MAX_ENTRIES = 160;
 const transcriptDeduper = new TranscriptDeduper();
-let liveLyric: HTMLElement | null = null;
-let liveHistoryEntry: HTMLElement | null = null;
+// Realtime user and assistant transcripts can interleave, so each role keeps
+// its own live line; otherwise one utterance splits into duplicate entries.
+let liveLyrics: Partial<Record<LyricRole, HTMLElement>> = {};
+let liveHistoryEntries: Partial<Record<LyricRole, HTMLElement>> = {};
 let agentHistoryUsesRealtime = false;
 let historyPinnedToBottom = true;
 let unseenHistoryEntries = 0;
@@ -421,16 +423,19 @@ function scrollToHistoryEnd(behavior: ScrollBehavior = "auto", force = false) {
   });
 }
 
-function settleLiveHistory() {
-  if (!liveHistoryEntry) return;
-  delete liveHistoryEntry.dataset.live;
-  liveHistoryEntry = null;
+function settleLiveHistory(role?: LyricRole) {
+  const roles = role ? [role] : Object.keys(liveHistoryEntries) as LyricRole[];
+  for (const liveRole of roles) {
+    const entry = liveHistoryEntries[liveRole];
+    if (entry) delete entry.dataset.live;
+    delete liveHistoryEntries[liveRole];
+  }
 }
 
 function appendHistoryEntry(role: LyricRole, text: string, live = false, source: TranscriptSource = "system") {
   const trimmed = text.trim();
   if (!trimmed) return;
-  settleLiveHistory();
+  settleLiveHistory(role);
   historyEmpty.hidden = true;
   const entry = document.createElement("article");
   entry.className = "history-entry";
@@ -458,7 +463,10 @@ function appendHistoryEntry(role: LyricRole, text: string, live = false, source:
   while (historyList.childElementCount > HISTORY_MAX_ENTRIES) {
     historyList.firstElementChild?.remove();
   }
-  liveHistoryEntry = live ? entry : null;
+  for (const liveRole of Object.keys(liveHistoryEntries) as LyricRole[]) {
+    if (!liveHistoryEntries[liveRole]?.isConnected) delete liveHistoryEntries[liveRole];
+  }
+  if (live) liveHistoryEntries[role] = entry;
 
   if (historyIsOpen() && historyPinnedToBottom) {
     scrollToHistoryEnd("smooth");
@@ -473,21 +481,23 @@ function updateLiveHistory(role: LyricRole, text: string, source: TranscriptSour
   const trimmed = text.trim();
   if (!trimmed) return;
   delete finalizedHistoryByRole[role];
-  if (liveHistoryEntry?.dataset.role !== role) {
+  const liveEntry = liveHistoryEntries[role];
+  if (!liveEntry) {
     appendHistoryEntry(role, trimmed, true, source);
     return;
   }
-  const body = liveHistoryEntry.querySelector("p");
+  const body = liveEntry.querySelector("p");
   if (body) body.textContent = trimmed;
   scrollToHistoryEnd();
 }
 
 function finalizeLiveHistory(role: LyricRole, text: string) {
   const trimmed = text.trim();
-  if (liveHistoryEntry?.dataset.role === role) {
-    const body = liveHistoryEntry.querySelector("p");
+  const liveEntry = liveHistoryEntries[role];
+  if (liveEntry) {
+    const body = liveEntry.querySelector("p");
     if (trimmed && body) body.textContent = trimmed;
-    settleLiveHistory();
+    settleLiveHistory(role);
     scrollToHistoryEnd();
   } else if (trimmed && finalizedHistoryByRole[role] !== trimmed) {
     appendHistoryEntry(role, trimmed);
@@ -496,8 +506,8 @@ function finalizeLiveHistory(role: LyricRole, text: string) {
 }
 
 function clearConversationHistory() {
-  liveLyric = null;
-  liveHistoryEntry = null;
+  liveLyrics = {};
+  liveHistoryEntries = {};
   agentHistoryUsesRealtime = false;
   historyPinnedToBottom = true;
   unseenHistoryEntries = 0;
@@ -528,15 +538,20 @@ function historyFocusableElements() {
   return [historyClose, historyScroll, historyJump].filter((element) => !element.hidden);
 }
 
-function settleLiveLyric() {
-  if (!liveLyric) return;
-  liveLyric.classList.remove("live");
-  liveLyric = null;
+function settleLiveLyric(role?: LyricRole) {
+  const roles = role ? [role] : Object.keys(liveLyrics) as LyricRole[];
+  for (const liveRole of roles) {
+    liveLyrics[liveRole]?.classList.remove("live");
+    delete liveLyrics[liveRole];
+  }
 }
 
 function syncLyricAges() {
   const lines = Array.from(lyricsElement.children) as HTMLElement[];
   while (lines.length > LYRIC_MAX_LINES) lines.shift()?.remove();
+  for (const role of Object.keys(liveLyrics) as LyricRole[]) {
+    if (!liveLyrics[role]?.isConnected) delete liveLyrics[role];
+  }
   const visibleLines = Array.from(lyricsElement.children) as HTMLElement[];
   const newestIndex = visibleLines.length - 1;
   for (const [index, line] of visibleLines.entries()) {
@@ -573,10 +588,10 @@ function pushLyric(role: LyricRole, text: string, live = false, source: Transcri
   if (!live && !transcriptDeduper.accept(role, trimmed, source)) return;
   delete finalizedLyricByRole[role];
   delete finalizedHistoryByRole[role];
-  settleLiveLyric();
+  settleLiveLyric(role);
   const line = createLyricLine(role, trimmed, live, source);
   lyricsElement.append(line);
-  liveLyric = live ? line : null;
+  if (live) liveLyrics[role] = line;
   syncLyricAges();
   appendHistoryEntry(role, trimmed, live, source);
 }
@@ -590,22 +605,20 @@ function updateLiveLyric(
   const trimmed = text.trim();
   if (!trimmed) return;
   delete finalizedLyricByRole[role];
-  if (liveLyric?.dataset.role === role) setLyricText(liveLyric, trimmed);
+  const liveLine = liveLyrics[role];
+  if (liveLine) setLyricText(liveLine, trimmed);
   else {
-    settleLiveLyric();
     const line = createLyricLine(role, trimmed, true, source);
     lyricsElement.append(line);
-    liveLyric = line;
+    liveLyrics[role] = line;
   }
   syncLyricAges();
   if (mirrorHistory) updateLiveHistory(role, trimmed, source);
 }
 
 function discardDuplicateLiveLyric(role: LyricRole) {
-  if (liveLyric?.dataset.role === role) {
-    liveLyric.remove();
-    liveLyric = null;
-  }
+  liveLyrics[role]?.remove();
+  delete liveLyrics[role];
   syncLyricAges();
 }
 
@@ -618,7 +631,7 @@ function discardDuplicateLiveTranscript(role: LyricRole, text: string, source: T
   const duplicateHistoryIndex = findTranscriptEntryToDiscard(
     historyEntries.map((entry) => ({
       role: entry.dataset.role as LyricRole,
-      text: entry === liveHistoryEntry && entry.dataset.role === role
+      text: entry === liveHistoryEntries[role]
         ? text
         : entry.querySelector("p")?.textContent ?? "",
       source: entry.dataset.source as TranscriptSource,
@@ -634,7 +647,7 @@ function discardDuplicateLiveTranscript(role: LyricRole, text: string, source: T
       updateHistoryIndicators();
     }
     duplicateHistoryEntry.remove();
-    if (liveHistoryEntry === duplicateHistoryEntry) liveHistoryEntry = null;
+    if (liveHistoryEntries[role] === duplicateHistoryEntry) delete liveHistoryEntries[role];
   }
   historyEmpty.hidden = historyList.childElementCount > 0;
   scrollToHistoryEnd();
@@ -652,11 +665,11 @@ function finalizeLiveLyric(
     else discardDuplicateLiveLyric(role);
     return;
   }
-  if (liveLyric?.dataset.role === role) {
-    if (trimmed) setLyricText(liveLyric, trimmed);
-    settleLiveLyric();
+  const liveLine = liveLyrics[role];
+  if (liveLine) {
+    if (trimmed) setLyricText(liveLine, trimmed);
+    settleLiveLyric(role);
   } else if (trimmed && finalizedLyricByRole[role] !== trimmed) {
-    settleLiveLyric();
     lyricsElement.append(createLyricLine(role, trimmed));
   }
   if (trimmed) finalizedLyricByRole[role] = trimmed;
